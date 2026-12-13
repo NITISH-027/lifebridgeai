@@ -9,24 +9,20 @@ import { ResponderDispatchDrawer } from "../components/ResponderDispatchDrawer";
 import { SeverityShell } from "../components/SeverityShell";
 import { VictimSurvivalCard } from "../components/VictimSurvivalCard";
 import {
-  compressImageToWebP,
-  encodePlusCode,
-  extractExif,
   flushPendingReports,
   getOrCreateDeviceHash,
   getPendingReportCount,
   submitReportWithFallback,
 } from "../lib/edgeProcessor";
 import type {
-  ExifMetadata,
   ResponderView,
   Severity,
   TriageResponse,
   VictimView,
 } from "../lib/types";
+import { useMediaCapture } from "../lib/useMediaCapture";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
-const GEOLOCATION_TIMEOUT_MS = 6000;
 
 type ActiveScreen = "intake" | "analysing" | "survival" | "dispatch" | "export" | "history";
 
@@ -57,17 +53,6 @@ export default function CrisisIntakePage() {
   const [screen, setScreen] = useState<ActiveScreen>("intake");
   const [text, setText] = useState("");
   const [landmark, setLandmark] = useState("");
-  const [lat, setLat] = useState<number | null>(null);
-  const [lng, setLng] = useState<number | null>(null);
-  const [accuracyM, setAccuracyM] = useState<number | null>(null);
-  const [plusCode, setPlusCode] = useState<string | null>(null);
-  const [exif, setExif] = useState<ExifMetadata>({ exif_present: false });
-  const [imageWebp, setImageWebp] = useState<Blob | null>(null);
-  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
-  const [imageStats, setImageStats] = useState<string | null>(null);
-  const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
-  const [recording, setRecording] = useState(false);
-
   const [isOnline, setIsOnline] = useState(true);
   const [pendingCount, setPendingCount] = useState(0);
   const [statusMessage, setStatusMessage] = useState("");
@@ -76,8 +61,7 @@ export default function CrisisIntakePage() {
   const [incidents, setIncidents] = useState<ResponderView[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
 
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
+  const media = useMediaCapture(setStatusMessage);
   const mainRef = useRef<HTMLElement | null>(null);
   const isFirstRenderRef = useRef(true);
 
@@ -121,12 +105,6 @@ export default function CrisisIntakePage() {
     }
   }, [screen]);
 
-  useEffect(() => {
-    return () => {
-      if (photoPreviewUrl) URL.revokeObjectURL(photoPreviewUrl);
-    };
-  }, [photoPreviewUrl]);
-
   async function loadHistory() {
     setHistoryLoading(true);
     setScreen("history");
@@ -141,65 +119,9 @@ export default function CrisisIntakePage() {
     }
   }
 
-  function captureGps() {
-    if (!navigator.geolocation) return;
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const la = pos.coords.latitude;
-        const ln = pos.coords.longitude;
-        const code = encodePlusCode(la, ln);
-        setLat(la);
-        setLng(ln);
-        setAccuracyM(pos.coords.accuracy);
-        setPlusCode(code);
-        setStatusMessage(`GPS locked at Plus Code ${code}.`);
-      },
-      () => setStatusMessage("Unable to access GPS. Enter landmark manually."),
-      { enableHighAccuracy: true, timeout: GEOLOCATION_TIMEOUT_MS }
-    );
-  }
-
-  async function handlePhotoChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const parsedExif = await extractExif(file);
-    setExif(parsedExif);
-    const compressed = await compressImageToWebP(file);
-    setImageWebp(compressed);
-    if (photoPreviewUrl) URL.revokeObjectURL(photoPreviewUrl);
-    setPhotoPreviewUrl(URL.createObjectURL(compressed));
-    setImageStats(
-      `${(file.size / 1024).toFixed(0)} KB -> ${(compressed.size / 1024).toFixed(1)} KB WebP (EXIF: ${
-        parsedExif.exif_present ? "Yes" : "No"
-      })`
-    );
-  }
-
-  async function toggleVoiceRecording() {
-    if (recording && recorderRef.current) {
-      recorderRef.current.stop();
-      setRecording(false);
-      return;
-    }
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const mimeType = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "audio/ogg";
-    const rec = new MediaRecorder(stream, { mimeType });
-    chunksRef.current = [];
-    rec.ondataavailable = (ev) => {
-      if (ev.data.size > 0) chunksRef.current.push(ev.data);
-    };
-    rec.onstop = () => {
-      setAudioBlob(new Blob(chunksRef.current, { type: mimeType }));
-      stream.getTracks().forEach((t) => t.stop());
-    };
-    recorderRef.current = rec;
-    rec.start();
-    setRecording(true);
-  }
-
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!text.trim() && !imageWebp && !audioBlob) {
+    if (!text.trim() && !media.imageWebp && !media.audioBlob) {
       setStatusMessage("Please provide emergency text, photo, or voice evidence.");
       return;
     }
@@ -209,13 +131,13 @@ export default function CrisisIntakePage() {
         id: `OFF-${Date.now().toString(36).toUpperCase()}`,
         createdAt: new Date().toISOString(),
         text,
-        imageWebp,
-        audioBlob,
-        exif,
-        lat,
-        lng,
-        accuracyM,
-        plusCode,
+        imageWebp: media.imageWebp,
+        audioBlob: media.audioBlob,
+        exif: media.exif,
+        lat: media.lat,
+        lng: media.lng,
+        accuracyM: media.accuracyM,
+        plusCode: media.plusCode,
         landmark,
         deviceHash: getOrCreateDeviceHash(),
       },
@@ -304,14 +226,14 @@ export default function CrisisIntakePage() {
             onTextChange={setText}
             landmark={landmark}
             onLandmarkChange={setLandmark}
-            plusCode={plusCode}
-            photoPreviewUrl={photoPreviewUrl}
-            imageStats={imageStats}
-            recording={recording}
-            audioSizeBytes={audioBlob ? audioBlob.size : null}
-            onCaptureGps={captureGps}
-            onPhotoChange={handlePhotoChange}
-            onToggleVoice={toggleVoiceRecording}
+            plusCode={media.plusCode}
+            photoPreviewUrl={media.photoPreviewUrl}
+            imageStats={media.imageStats}
+            recording={media.recording}
+            audioSizeBytes={media.audioBlob ? media.audioBlob.size : null}
+            onCaptureGps={media.captureGps}
+            onPhotoChange={media.handlePhotoChange}
+            onToggleVoice={media.toggleVoiceRecording}
             onSubmit={handleSubmit}
             onOpenHistory={loadHistory}
           />

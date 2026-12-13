@@ -382,6 +382,118 @@ class SQLiteStore:
         ).fetchone()
         return int(row["corroboration_count"])
 
+    def _persist_new_incident_tx(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        incident_id: str,
+        report_id: str,
+        primary_category: Category,
+        evaluated_severity: Severity,
+        lat: Optional[float],
+        lng: Optional[float],
+        plus_code: Optional[str],
+        landmark: Optional[str],
+        verification_tier: VerificationTier,
+        sachet_alert_id: Optional[str],
+        perception_json: str,
+        urgency_rubric: List[str],
+        is_safeguarded: bool,
+        supply_cap_flagged: bool,
+        device_hash: str,
+        raw_text: Optional[str],
+        exif: ExifMetadata,
+        ts: str,
+    ) -> Tuple[str, bool, int, Severity, bool]:
+        self._insert_incident(
+            conn,
+            incident_id=incident_id,
+            primary_category=primary_category,
+            final_severity=evaluated_severity,
+            lat=lat,
+            lng=lng,
+            plus_code=plus_code,
+            landmark=landmark,
+            verification_tier=verification_tier,
+            sachet_alert_id=sachet_alert_id,
+            perception_json=perception_json,
+            urgency_rubric=urgency_rubric,
+            is_safeguarded=is_safeguarded,
+            supply_cap_flagged=supply_cap_flagged,
+            ts=ts,
+        )
+        self._insert_raw_report(
+            conn,
+            report_id=report_id,
+            incident_id=incident_id,
+            device_hash=device_hash,
+            raw_text=raw_text,
+            exif=exif,
+            perception_json=perception_json,
+            is_safeguarded=is_safeguarded,
+            lat=lat,
+            lng=lng,
+            ts=ts,
+        )
+        conn.commit()
+        return incident_id, True, 1, evaluated_severity, supply_cap_flagged
+
+    def _persist_corroboration_tx(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        existing: Dict[str, Any],
+        report_id: str,
+        evaluated_severity: Severity,
+        severity_order: Dict[str, int],
+        verification_tier: VerificationTier,
+        sachet_alert_id: Optional[str],
+        perception_json: str,
+        urgency_rubric: List[str],
+        is_safeguarded: bool,
+        supply_cap_flagged: bool,
+        device_hash: str,
+        raw_text: Optional[str],
+        exif: ExifMetadata,
+        lat: Optional[float],
+        lng: Optional[float],
+        ts: str,
+    ) -> Tuple[str, bool, int, Severity, bool]:
+        existing_sev: Severity = existing["final_severity"]
+        should_upgrade = severity_order[evaluated_severity] > severity_order[existing_sev]
+        merged_sev: Severity = evaluated_severity if should_upgrade else existing_sev
+        merged_supply = supply_cap_flagged or bool(existing["supply_cap_flagged"])
+        merged_safeguard = is_safeguarded or bool(existing["is_safeguarded"])
+
+        count = self._update_corroborated_incident(
+            conn,
+            existing_id=existing["id"],
+            should_upgrade=should_upgrade,
+            merged_sev=merged_sev,
+            verification_tier=verification_tier,
+            sachet_alert_id=sachet_alert_id,
+            perception_json=perception_json,
+            urgency_rubric=urgency_rubric,
+            merged_safeguard=merged_safeguard,
+            merged_supply=merged_supply,
+            ts=ts,
+        )
+        self._insert_raw_report(
+            conn,
+            report_id=report_id,
+            incident_id=existing["id"],
+            device_hash=device_hash,
+            raw_text=raw_text,
+            exif=exif,
+            perception_json=perception_json,
+            is_safeguarded=is_safeguarded,
+            lat=lat,
+            lng=lng,
+            ts=ts,
+        )
+        conn.commit()
+        return existing["id"], False, count, merged_sev, merged_supply
+
     def cluster_and_persist_atomic(
         self,
         *,
@@ -416,7 +528,6 @@ class SQLiteStore:
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE;")
-
             supply_cap_flagged = (
                 self._has_recent_supply_request(
                     conn, device_hash=device_hash, lat=lat, lng=lng, cutoff_iso=supply_cutoff
@@ -424,7 +535,6 @@ class SQLiteStore:
                 if primary_category == "FOOD_WATER_SHORTAGE"
                 else False
             )
-
             existing = self._find_matching_incident_on_conn(
                 conn,
                 category=primary_category,
@@ -433,13 +543,13 @@ class SQLiteStore:
                 radius_m=radius_m,
                 cutoff_iso=cluster_cutoff,
             )
-
             if existing is None:
-                self._insert_incident(
+                return self._persist_new_incident_tx(
                     conn,
                     incident_id=new_incident_id,
+                    report_id=report_id,
                     primary_category=primary_category,
-                    final_severity=evaluated_severity,
+                    evaluated_severity=evaluated_severity,
                     lat=lat,
                     lng=lng,
                     plus_code=plus_code,
@@ -450,58 +560,30 @@ class SQLiteStore:
                     urgency_rubric=urgency_rubric,
                     is_safeguarded=is_safeguarded,
                     supply_cap_flagged=supply_cap_flagged,
-                    ts=ts,
-                )
-                self._insert_raw_report(
-                    conn,
-                    report_id=report_id,
-                    incident_id=new_incident_id,
                     device_hash=device_hash,
                     raw_text=raw_text,
                     exif=exif,
-                    perception_json=perception_json,
-                    is_safeguarded=is_safeguarded,
-                    lat=lat,
-                    lng=lng,
                     ts=ts,
                 )
-                conn.commit()
-                return new_incident_id, True, 1, evaluated_severity, supply_cap_flagged
-
-            existing_sev: Severity = existing["final_severity"]
-            should_upgrade = severity_order[evaluated_severity] > severity_order[existing_sev]
-            merged_sev: Severity = evaluated_severity if should_upgrade else existing_sev
-            merged_supply = supply_cap_flagged or bool(existing["supply_cap_flagged"])
-            merged_safeguard = is_safeguarded or bool(existing["is_safeguarded"])
-
-            count = self._update_corroborated_incident(
+            return self._persist_corroboration_tx(
                 conn,
-                existing_id=existing["id"],
-                should_upgrade=should_upgrade,
-                merged_sev=merged_sev,
+                existing=existing,
+                report_id=report_id,
+                evaluated_severity=evaluated_severity,
+                severity_order=severity_order,
                 verification_tier=verification_tier,
                 sachet_alert_id=sachet_alert_id,
                 perception_json=perception_json,
                 urgency_rubric=urgency_rubric,
-                merged_safeguard=merged_safeguard,
-                merged_supply=merged_supply,
-                ts=ts,
-            )
-            self._insert_raw_report(
-                conn,
-                report_id=report_id,
-                incident_id=existing["id"],
+                is_safeguarded=is_safeguarded,
+                supply_cap_flagged=supply_cap_flagged,
                 device_hash=device_hash,
                 raw_text=raw_text,
                 exif=exif,
-                perception_json=perception_json,
-                is_safeguarded=is_safeguarded,
                 lat=lat,
                 lng=lng,
                 ts=ts,
             )
-            conn.commit()
-            return existing["id"], False, count, merged_sev, merged_supply
         except Exception:
             conn.rollback()
             raise

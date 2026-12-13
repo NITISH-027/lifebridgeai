@@ -93,6 +93,31 @@ class GeminiPerceptionGateway:
             except Exception as exc:
                 logger.warning("Failed to initialize google-genai client: %s", exc)
 
+    async def _generate_structured(
+        self,
+        contents: Any,
+        system_instruction: Optional[str] = None,
+    ) -> CrisisPerceptionOutput:
+        """Invoke Gemini in a bounded threadpool with a 45s timeout and strict JSON schema."""
+        from google.genai import types  # type: ignore
+
+        config = types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            response_mime_type="application/json",
+            response_schema=CrisisPerceptionOutput,
+            temperature=0.1,
+        )
+        response = await asyncio.wait_for(
+            run_in_threadpool(
+                self._client.models.generate_content,
+                model=GEMINI_MODEL_ID,
+                contents=contents,
+                config=config,
+            ),
+            timeout=GEMINI_TIMEOUT_SECONDS,
+        )
+        return CrisisPerceptionOutput.model_validate_json(response.text)
+
     async def perceive(
         self,
         *,
@@ -122,25 +147,8 @@ class GeminiPerceptionGateway:
             if audio_bytes:
                 parts.append(types.Part.from_bytes(data=audio_bytes, mime_type=audio_mime))
 
-            response = await asyncio.wait_for(
-                run_in_threadpool(
-                    self._client.models.generate_content,
-                    model=GEMINI_MODEL_ID,
-                    contents=parts,
-                    config=types.GenerateContentConfig(
-                        system_instruction=PERCEPTION_SYSTEM_PROMPT,
-                        response_mime_type="application/json",
-                        response_schema=CrisisPerceptionOutput,
-                        temperature=0.1,
-                    ),
-                ),
-                timeout=GEMINI_TIMEOUT_SECONDS,
-            )
-            return PerceptionResult(
-                output=CrisisPerceptionOutput.model_validate_json(response.text),
-                model_used=GEMINI_MODEL_ID,
-                fallback_used=False,
-            )
+            parsed = await self._generate_structured(parts, system_instruction=PERCEPTION_SYSTEM_PROMPT)
+            return PerceptionResult(output=parsed, model_used=GEMINI_MODEL_ID, fallback_used=False)
         except Exception as exc:
             logger.warning("Gemini perception failed, using safe fallback: %s", exc)
             return PerceptionResult(
@@ -164,31 +172,13 @@ class GeminiPerceptionGateway:
             )
 
         try:
-            from google.genai import types  # type: ignore
-
             prompt = (
                 "Update this CrisisPerceptionOutput JSON with the newly confirmed user slots "
                 f"{slots.model_dump(exclude_none=True)} and remove resolved items from "
                 f"missing_critical_slots. Current JSON:\n{updated.model_dump_json()}"
             )
-            response = await asyncio.wait_for(
-                run_in_threadpool(
-                    self._client.models.generate_content,
-                    model=GEMINI_MODEL_ID,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        response_schema=CrisisPerceptionOutput,
-                        temperature=0.1,
-                    ),
-                ),
-                timeout=GEMINI_TIMEOUT_SECONDS,
-            )
-            return PerceptionResult(
-                output=CrisisPerceptionOutput.model_validate_json(response.text),
-                model_used=GEMINI_MODEL_ID,
-                fallback_used=False,
-            )
+            parsed = await self._generate_structured(prompt)
+            return PerceptionResult(output=parsed, model_used=GEMINI_MODEL_ID, fallback_used=False)
         except Exception as exc:
             logger.warning("Gemini fast refinement failed, using local slot update: %s", exc)
             return PerceptionResult(
