@@ -308,33 +308,64 @@ class SQLiteStore:
     ) -> Tuple[str, int]:
         ts = (now or datetime.now(timezone.utc)).isoformat()
         report_id = str(uuid.uuid4())
+        sev_rank = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
         with self._connect() as conn:
-            conn.execute(
-                """
-                UPDATE incidents
-                SET corroboration_count = corroboration_count + 1,
-                    final_severity = ?,
-                    verification_tier = ?,
-                    sachet_alert_id = COALESCE(?, sachet_alert_id),
-                    perception_json = ?,
-                    urgency_rubric_json = ?,
-                    is_safeguarded = ?,
-                    supply_cap_flagged = ?,
-                    updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    final_severity,
-                    verification_tier,
-                    sachet_alert_id,
-                    perception.model_dump_json(),
-                    json.dumps(urgency_rubric),
-                    int(is_safeguarded),
-                    int(supply_cap_flagged),
-                    ts,
-                    incident_id,
-                ),
+            existing = conn.execute(
+                "SELECT final_severity, is_safeguarded, supply_cap_flagged FROM incidents WHERE id = ?",
+                (incident_id,),
+            ).fetchone()
+            should_upgrade = (
+                existing is None
+                or sev_rank[final_severity] > sev_rank.get(existing["final_severity"], 0)
             )
+            if should_upgrade:
+                conn.execute(
+                    """
+                    UPDATE incidents
+                    SET corroboration_count = corroboration_count + 1,
+                        final_severity = ?,
+                        verification_tier = ?,
+                        sachet_alert_id = COALESCE(?, sachet_alert_id),
+                        perception_json = ?,
+                        urgency_rubric_json = ?,
+                        is_safeguarded = ?,
+                        supply_cap_flagged = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        final_severity,
+                        verification_tier,
+                        sachet_alert_id,
+                        perception.model_dump_json(),
+                        json.dumps(urgency_rubric),
+                        int(is_safeguarded or (existing and existing["is_safeguarded"])),
+                        int(supply_cap_flagged or (existing and existing["supply_cap_flagged"])),
+                        ts,
+                        incident_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE incidents
+                    SET corroboration_count = corroboration_count + 1,
+                        verification_tier = ?,
+                        sachet_alert_id = COALESCE(?, sachet_alert_id),
+                        is_safeguarded = is_safeguarded OR ?,
+                        supply_cap_flagged = supply_cap_flagged OR ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        verification_tier,
+                        sachet_alert_id,
+                        int(is_safeguarded),
+                        int(supply_cap_flagged),
+                        ts,
+                        incident_id,
+                    ),
+                )
             conn.execute(
                 """
                 INSERT INTO raw_reports (
@@ -488,39 +519,61 @@ class SQLiteStore:
                 return new_incident_id, True, 1, evaluated_severity, supply_cap_flagged
 
             existing_sev: Severity = existing["final_severity"]
-            merged_sev: Severity = (
-                evaluated_severity
-                if severity_order[evaluated_severity] >= severity_order[existing_sev]
-                else existing_sev
+            should_upgrade = (
+                severity_order[evaluated_severity] > severity_order[existing_sev]
             )
+            merged_sev: Severity = evaluated_severity if should_upgrade else existing_sev
             merged_supply = supply_cap_flagged or bool(existing["supply_cap_flagged"])
+            merged_safeguard = is_safeguarded or bool(existing["is_safeguarded"])
 
-            conn.execute(
-                """
-                UPDATE incidents
-                SET corroboration_count = corroboration_count + 1,
-                    final_severity = ?,
-                    verification_tier = ?,
-                    sachet_alert_id = COALESCE(?, sachet_alert_id),
-                    perception_json = ?,
-                    urgency_rubric_json = ?,
-                    is_safeguarded = ?,
-                    supply_cap_flagged = ?,
-                    updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    merged_sev,
-                    verification_tier,
-                    sachet_alert_id,
-                    perception.model_dump_json(),
-                    json.dumps(urgency_rubric),
-                    int(is_safeguarded),
-                    int(merged_supply),
-                    ts,
-                    existing["id"],
-                ),
-            )
+            if should_upgrade:
+                conn.execute(
+                    """
+                    UPDATE incidents
+                    SET corroboration_count = corroboration_count + 1,
+                        final_severity = ?,
+                        verification_tier = ?,
+                        sachet_alert_id = COALESCE(?, sachet_alert_id),
+                        perception_json = ?,
+                        urgency_rubric_json = ?,
+                        is_safeguarded = ?,
+                        supply_cap_flagged = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        merged_sev,
+                        verification_tier,
+                        sachet_alert_id,
+                        perception.model_dump_json(),
+                        json.dumps(urgency_rubric),
+                        int(merged_safeguard),
+                        int(merged_supply),
+                        ts,
+                        existing["id"],
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE incidents
+                    SET corroboration_count = corroboration_count + 1,
+                        verification_tier = ?,
+                        sachet_alert_id = COALESCE(?, sachet_alert_id),
+                        is_safeguarded = ?,
+                        supply_cap_flagged = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        verification_tier,
+                        sachet_alert_id,
+                        int(merged_safeguard),
+                        int(merged_supply),
+                        ts,
+                        existing["id"],
+                    ),
+                )
             conn.execute(
                 """
                 INSERT INTO raw_reports (

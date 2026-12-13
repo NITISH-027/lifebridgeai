@@ -241,19 +241,34 @@ def run_triage_pipeline(
         exif=exif,
     )
 
-    location = LocationLayers(
+    projected_perception = perception
+    projected_exif = exif
+    projected_location = LocationLayers(
         lat=lat,
         lng=lng,
         accuracy_m=accuracy_m,
         plus_code=plus_code,
         landmark=effective_landmark,
     )
+    if not cluster.is_new_incident:
+        persisted = store.get_incident(cluster.incident_id)
+        if persisted is not None:
+            projected_perception = CrisisPerceptionOutput.model_validate_json(
+                persisted["perception_json"]
+            )
+            projected_location = LocationLayers(
+                lat=persisted["lat"],
+                lng=persisted["lng"],
+                accuracy_m=accuracy_m,
+                plus_code=persisted["plus_code"],
+                landmark=persisted["landmark"],
+            )
 
     return _project_dual_surface(
         incident_id=cluster.incident_id,
-        perception=perception,
-        exif=exif,
-        location=location,
+        perception=projected_perception,
+        exif=projected_exif,
+        location=projected_location,
         corroboration_count=cluster.corroboration_count,
         supply_cap_flagged=cluster.supply_cap_flagged,
         sachet_alert=sachet_alert,
