@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import re
-import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
+
+from defusedxml import ElementTree as ET
 
 import httpx
 
@@ -24,7 +25,7 @@ _COORD_PAIR_RE = re.compile(r"(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)")
 _GENERIC_LANDMARK_TOKENS = frozenset({"road", "near", "main", "shop", "street", "lane", "area"})
 
 
-def _parse_rss_items(items: List[ET.Element], etag: Optional[str]) -> List[SachetAlert]:
+def _parse_rss_items(items: List[Any], etag: Optional[str]) -> List[SachetAlert]:
     alerts: List[SachetAlert] = []
     for idx, item in enumerate(items):
         guid = (item.findtext("guid") or item.findtext("link") or f"sachet-{idx}").strip()
@@ -45,7 +46,7 @@ def _parse_rss_items(items: List[ET.Element], etag: Optional[str]) -> List[Sache
     return alerts
 
 
-def _parse_cap_alerts(root: ET.Element, etag: Optional[str]) -> List[SachetAlert]:
+def _parse_cap_alerts(root: Any, etag: Optional[str]) -> List[SachetAlert]:
     alerts: List[SachetAlert] = []
     for idx, alert_el in enumerate(root.findall(".//{*}alert")):
         identifier = (alert_el.findtext("{*}identifier") or f"cap-{idx}").strip()

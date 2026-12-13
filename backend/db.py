@@ -6,7 +6,6 @@ import json
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .kernel.contracts import (
@@ -19,6 +18,9 @@ from .kernel.contracts import (
     VerifiedResource,
 )
 from .kernel.provenance import haversine_meters
+
+SUPPLY_CAP_RADIUS_METERS = 50.0
+SUPPLY_CAP_WINDOW_HOURS = 12
 
 
 class SQLiteStore:
@@ -144,6 +146,35 @@ class SQLiteStore:
             for row in rows
         ]
 
+    def _find_matching_incident_on_conn(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        category: Category,
+        lat: Optional[float],
+        lng: Optional[float],
+        radius_m: float,
+        cutoff_iso: str,
+    ) -> Optional[Dict[str, Any]]:
+        if lat is None or lng is None:
+            return None
+        rows = conn.execute(
+            """
+            SELECT * FROM incidents
+            WHERE primary_category = ?
+              AND status = 'ACTIVE'
+              AND created_at >= ?
+              AND lat IS NOT NULL
+              AND lng IS NOT NULL
+            ORDER BY created_at DESC
+            """,
+            (category, cutoff_iso),
+        ).fetchall()
+        for row in rows:
+            if haversine_meters(lat, lng, row["lat"], row["lng"]) <= radius_m:
+                return dict(row)
+        return None
+
     def find_matching_incident(
         self,
         category: Category,
@@ -158,50 +189,35 @@ class SQLiteStore:
             return None
         ref_now = now or datetime.now(timezone.utc)
         cutoff = (ref_now - timedelta(minutes=window_minutes)).isoformat()
-
         with self._connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT * FROM incidents
-                WHERE primary_category = ?
-                  AND status = 'ACTIVE'
-                  AND created_at >= ?
-                  AND lat IS NOT NULL
-                  AND lng IS NOT NULL
-                ORDER BY created_at DESC
-                """,
-                (category, cutoff),
-            ).fetchall()
+            return self._find_matching_incident_on_conn(
+                conn,
+                category=category,
+                lat=lat,
+                lng=lng,
+                radius_m=radius_m,
+                cutoff_iso=cutoff,
+            )
 
-        for row in rows:
-            dist = haversine_meters(lat, lng, row["lat"], row["lng"])
-            if dist <= radius_m:
-                return dict(row)
-        return None
-
-    def has_recent_supply_request(
+    def _has_recent_supply_request(
         self,
+        conn: sqlite3.Connection,
+        *,
         device_hash: str,
         lat: Optional[float],
         lng: Optional[float],
-        hours: int = 12,
-        now: Optional[datetime] = None,
+        cutoff_iso: str,
     ) -> bool:
-        """Flag repeated FOOD_WATER_SHORTAGE requests from same device or coordinate within 12h."""
-        ref_now = now or datetime.now(timezone.utc)
-        cutoff = (ref_now - timedelta(hours=hours)).isoformat()
-        with self._connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT r.device_hash, r.lat, r.lng, i.primary_category
-                FROM raw_reports r
-                JOIN incidents i ON i.id = r.incident_id
-                WHERE i.primary_category = 'FOOD_WATER_SHORTAGE'
-                  AND r.created_at >= ?
-                """,
-                (cutoff,),
-            ).fetchall()
-
+        rows = conn.execute(
+            """
+            SELECT r.device_hash, r.lat, r.lng
+            FROM raw_reports r
+            JOIN incidents i ON i.id = r.incident_id
+            WHERE i.primary_category = 'FOOD_WATER_SHORTAGE'
+              AND r.created_at >= ?
+            """,
+            (cutoff_iso,),
+        ).fetchall()
         for row in rows:
             if row["device_hash"] == device_hash:
                 return True
@@ -210,13 +226,50 @@ class SQLiteStore:
                 and lng is not None
                 and row["lat"] is not None
                 and row["lng"] is not None
-                and haversine_meters(lat, lng, row["lat"], row["lng"]) <= 50.0
+                and haversine_meters(lat, lng, row["lat"], row["lng"]) <= SUPPLY_CAP_RADIUS_METERS
             ):
                 return True
         return False
 
-    def create_incident_and_report(
+    def _insert_raw_report(
         self,
+        conn: sqlite3.Connection,
+        *,
+        report_id: str,
+        incident_id: str,
+        device_hash: str,
+        raw_text: Optional[str],
+        exif: ExifMetadata,
+        perception_json: str,
+        is_safeguarded: bool,
+        lat: Optional[float],
+        lng: Optional[float],
+        ts: str,
+    ) -> None:
+        conn.execute(
+            """
+            INSERT INTO raw_reports (
+                id, incident_id, device_hash, raw_text, exif_json,
+                perception_json, is_safeguarded, lat, lng, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                report_id,
+                incident_id,
+                device_hash,
+                raw_text,
+                exif.model_dump_json(),
+                perception_json,
+                int(is_safeguarded),
+                lat,
+                lng,
+                ts,
+            ),
+        )
+
+    def _insert_incident(
+        self,
+        conn: sqlite3.Connection,
         *,
         incident_id: str,
         primary_category: Category,
@@ -227,169 +280,107 @@ class SQLiteStore:
         landmark: Optional[str],
         verification_tier: VerificationTier,
         sachet_alert_id: Optional[str],
-        perception: CrisisPerceptionOutput,
+        perception_json: str,
         urgency_rubric: List[str],
         is_safeguarded: bool,
         supply_cap_flagged: bool,
-        device_hash: str,
-        raw_text: Optional[str],
-        exif: ExifMetadata,
-        now: Optional[datetime] = None,
-    ) -> str:
-        ts = (now or datetime.now(timezone.utc)).isoformat()
-        report_id = str(uuid.uuid4())
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO incidents (
-                    id, primary_category, final_severity, lat, lng, plus_code, landmark,
-                    corroboration_count, verification_tier, status, sachet_alert_id,
-                    perception_json, urgency_rubric_json, is_safeguarded, supply_cap_flagged,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    incident_id,
-                    primary_category,
-                    final_severity,
-                    lat,
-                    lng,
-                    plus_code,
-                    landmark,
-                    verification_tier,
-                    sachet_alert_id,
-                    perception.model_dump_json(),
-                    json.dumps(urgency_rubric),
-                    int(is_safeguarded),
-                    int(supply_cap_flagged),
-                    ts,
-                    ts,
-                ),
-            )
-            conn.execute(
-                """
-                INSERT INTO raw_reports (
-                    id, incident_id, device_hash, raw_text, exif_json,
-                    perception_json, is_safeguarded, lat, lng, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    report_id,
-                    incident_id,
-                    device_hash,
-                    raw_text,
-                    exif.model_dump_json(),
-                    perception.model_dump_json(),
-                    int(is_safeguarded),
-                    lat,
-                    lng,
-                    ts,
-                ),
-            )
-        return report_id
+        ts: str,
+    ) -> None:
+        conn.execute(
+            """
+            INSERT INTO incidents (
+                id, primary_category, final_severity, lat, lng, plus_code, landmark,
+                corroboration_count, verification_tier, status, sachet_alert_id,
+                perception_json, urgency_rubric_json, is_safeguarded, supply_cap_flagged,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                incident_id,
+                primary_category,
+                final_severity,
+                lat,
+                lng,
+                plus_code,
+                landmark,
+                verification_tier,
+                sachet_alert_id,
+                perception_json,
+                json.dumps(urgency_rubric),
+                int(is_safeguarded),
+                int(supply_cap_flagged),
+                ts,
+                ts,
+            ),
+        )
 
-    def attach_corroborating_report(
+    def _update_corroborated_incident(
         self,
+        conn: sqlite3.Connection,
         *,
-        incident_id: str,
-        final_severity: Severity,
+        existing_id: str,
+        should_upgrade: bool,
+        merged_sev: Severity,
         verification_tier: VerificationTier,
         sachet_alert_id: Optional[str],
-        perception: CrisisPerceptionOutput,
+        perception_json: str,
         urgency_rubric: List[str],
-        is_safeguarded: bool,
-        supply_cap_flagged: bool,
-        device_hash: str,
-        raw_text: Optional[str],
-        exif: ExifMetadata,
-        lat: Optional[float],
-        lng: Optional[float],
-        now: Optional[datetime] = None,
-    ) -> Tuple[str, int]:
-        ts = (now or datetime.now(timezone.utc)).isoformat()
-        report_id = str(uuid.uuid4())
-        sev_rank = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
-        with self._connect() as conn:
-            existing = conn.execute(
-                "SELECT final_severity, is_safeguarded, supply_cap_flagged FROM incidents WHERE id = ?",
-                (incident_id,),
-            ).fetchone()
-            should_upgrade = (
-                existing is None
-                or sev_rank[final_severity] > sev_rank.get(existing["final_severity"], 0)
-            )
-            if should_upgrade:
-                conn.execute(
-                    """
-                    UPDATE incidents
-                    SET corroboration_count = corroboration_count + 1,
-                        final_severity = ?,
-                        verification_tier = ?,
-                        sachet_alert_id = COALESCE(?, sachet_alert_id),
-                        perception_json = ?,
-                        urgency_rubric_json = ?,
-                        is_safeguarded = ?,
-                        supply_cap_flagged = ?,
-                        updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        final_severity,
-                        verification_tier,
-                        sachet_alert_id,
-                        perception.model_dump_json(),
-                        json.dumps(urgency_rubric),
-                        int(is_safeguarded or (existing and existing["is_safeguarded"])),
-                        int(supply_cap_flagged or (existing and existing["supply_cap_flagged"])),
-                        ts,
-                        incident_id,
-                    ),
-                )
-            else:
-                conn.execute(
-                    """
-                    UPDATE incidents
-                    SET corroboration_count = corroboration_count + 1,
-                        verification_tier = ?,
-                        sachet_alert_id = COALESCE(?, sachet_alert_id),
-                        is_safeguarded = is_safeguarded OR ?,
-                        supply_cap_flagged = supply_cap_flagged OR ?,
-                        updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        verification_tier,
-                        sachet_alert_id,
-                        int(is_safeguarded),
-                        int(supply_cap_flagged),
-                        ts,
-                        incident_id,
-                    ),
-                )
+        merged_safeguard: bool,
+        merged_supply: bool,
+        ts: str,
+    ) -> int:
+        if should_upgrade:
             conn.execute(
                 """
-                INSERT INTO raw_reports (
-                    id, incident_id, device_hash, raw_text, exif_json,
-                    perception_json, is_safeguarded, lat, lng, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                UPDATE incidents
+                SET corroboration_count = corroboration_count + 1,
+                    final_severity = ?,
+                    verification_tier = ?,
+                    sachet_alert_id = COALESCE(?, sachet_alert_id),
+                    perception_json = ?,
+                    urgency_rubric_json = ?,
+                    is_safeguarded = ?,
+                    supply_cap_flagged = ?,
+                    updated_at = ?
+                WHERE id = ?
                 """,
                 (
-                    report_id,
-                    incident_id,
-                    device_hash,
-                    raw_text,
-                    exif.model_dump_json(),
-                    perception.model_dump_json(),
-                    int(is_safeguarded),
-                    lat,
-                    lng,
+                    merged_sev,
+                    verification_tier,
+                    sachet_alert_id,
+                    perception_json,
+                    json.dumps(urgency_rubric),
+                    int(merged_safeguard),
+                    int(merged_supply),
                     ts,
+                    existing_id,
                 ),
             )
-            row = conn.execute(
-                "SELECT corroboration_count FROM incidents WHERE id = ?", (incident_id,)
-            ).fetchone()
-        return report_id, int(row["corroboration_count"])
+        else:
+            conn.execute(
+                """
+                UPDATE incidents
+                SET corroboration_count = corroboration_count + 1,
+                    verification_tier = ?,
+                    sachet_alert_id = COALESCE(?, sachet_alert_id),
+                    is_safeguarded = ?,
+                    supply_cap_flagged = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    verification_tier,
+                    sachet_alert_id,
+                    int(merged_safeguard),
+                    int(merged_supply),
+                    ts,
+                    existing_id,
+                ),
+            )
+        row = conn.execute(
+            "SELECT corroboration_count FROM incidents WHERE id = ?", (existing_id,)
+        ).fetchone()
+        return int(row["corroboration_count"])
 
     def cluster_and_persist_atomic(
         self,
@@ -418,187 +409,99 @@ class SQLiteStore:
         ref_now = now or datetime.now(timezone.utc)
         ts = ref_now.isoformat()
         report_id = str(uuid.uuid4())
+        perception_json = perception.model_dump_json()
         cluster_cutoff = (ref_now - timedelta(minutes=window_minutes)).isoformat()
-        supply_cutoff = (ref_now - timedelta(hours=12)).isoformat()
+        supply_cutoff = (ref_now - timedelta(hours=SUPPLY_CAP_WINDOW_HOURS)).isoformat()
 
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE;")
 
-            supply_cap_flagged = False
-            if primary_category == "FOOD_WATER_SHORTAGE":
-                supply_rows = conn.execute(
-                    """
-                    SELECT r.device_hash, r.lat, r.lng
-                    FROM raw_reports r
-                    JOIN incidents i ON i.id = r.incident_id
-                    WHERE i.primary_category = 'FOOD_WATER_SHORTAGE'
-                      AND r.created_at >= ?
-                    """,
-                    (supply_cutoff,),
-                ).fetchall()
-                for srow in supply_rows:
-                    if srow["device_hash"] == device_hash or (
-                        lat is not None
-                        and lng is not None
-                        and srow["lat"] is not None
-                        and srow["lng"] is not None
-                        and haversine_meters(lat, lng, srow["lat"], srow["lng"]) <= 50.0
-                    ):
-                        supply_cap_flagged = True
-                        break
+            supply_cap_flagged = (
+                self._has_recent_supply_request(
+                    conn, device_hash=device_hash, lat=lat, lng=lng, cutoff_iso=supply_cutoff
+                )
+                if primary_category == "FOOD_WATER_SHORTAGE"
+                else False
+            )
 
-            existing = None
-            if lat is not None and lng is not None:
-                cand_rows = conn.execute(
-                    """
-                    SELECT * FROM incidents
-                    WHERE primary_category = ?
-                      AND status = 'ACTIVE'
-                      AND created_at >= ?
-                      AND lat IS NOT NULL
-                      AND lng IS NOT NULL
-                    ORDER BY created_at DESC
-                    """,
-                    (primary_category, cluster_cutoff),
-                ).fetchall()
-                for crow in cand_rows:
-                    if haversine_meters(lat, lng, crow["lat"], crow["lng"]) <= radius_m:
-                        existing = dict(crow)
-                        break
+            existing = self._find_matching_incident_on_conn(
+                conn,
+                category=primary_category,
+                lat=lat,
+                lng=lng,
+                radius_m=radius_m,
+                cutoff_iso=cluster_cutoff,
+            )
 
             if existing is None:
-                conn.execute(
-                    """
-                    INSERT INTO incidents (
-                        id, primary_category, final_severity, lat, lng, plus_code, landmark,
-                        corroboration_count, verification_tier, status, sachet_alert_id,
-                        perception_json, urgency_rubric_json, is_safeguarded, supply_cap_flagged,
-                        created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        new_incident_id,
-                        primary_category,
-                        evaluated_severity,
-                        lat,
-                        lng,
-                        plus_code,
-                        landmark,
-                        verification_tier,
-                        sachet_alert_id,
-                        perception.model_dump_json(),
-                        json.dumps(urgency_rubric),
-                        int(is_safeguarded),
-                        int(supply_cap_flagged),
-                        ts,
-                        ts,
-                    ),
+                self._insert_incident(
+                    conn,
+                    incident_id=new_incident_id,
+                    primary_category=primary_category,
+                    final_severity=evaluated_severity,
+                    lat=lat,
+                    lng=lng,
+                    plus_code=plus_code,
+                    landmark=landmark,
+                    verification_tier=verification_tier,
+                    sachet_alert_id=sachet_alert_id,
+                    perception_json=perception_json,
+                    urgency_rubric=urgency_rubric,
+                    is_safeguarded=is_safeguarded,
+                    supply_cap_flagged=supply_cap_flagged,
+                    ts=ts,
                 )
-                conn.execute(
-                    """
-                    INSERT INTO raw_reports (
-                        id, incident_id, device_hash, raw_text, exif_json,
-                        perception_json, is_safeguarded, lat, lng, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        report_id,
-                        new_incident_id,
-                        device_hash,
-                        raw_text,
-                        exif.model_dump_json(),
-                        perception.model_dump_json(),
-                        int(is_safeguarded),
-                        lat,
-                        lng,
-                        ts,
-                    ),
+                self._insert_raw_report(
+                    conn,
+                    report_id=report_id,
+                    incident_id=new_incident_id,
+                    device_hash=device_hash,
+                    raw_text=raw_text,
+                    exif=exif,
+                    perception_json=perception_json,
+                    is_safeguarded=is_safeguarded,
+                    lat=lat,
+                    lng=lng,
+                    ts=ts,
                 )
                 conn.commit()
                 return new_incident_id, True, 1, evaluated_severity, supply_cap_flagged
 
             existing_sev: Severity = existing["final_severity"]
-            should_upgrade = (
-                severity_order[evaluated_severity] > severity_order[existing_sev]
-            )
+            should_upgrade = severity_order[evaluated_severity] > severity_order[existing_sev]
             merged_sev: Severity = evaluated_severity if should_upgrade else existing_sev
             merged_supply = supply_cap_flagged or bool(existing["supply_cap_flagged"])
             merged_safeguard = is_safeguarded or bool(existing["is_safeguarded"])
 
-            if should_upgrade:
-                conn.execute(
-                    """
-                    UPDATE incidents
-                    SET corroboration_count = corroboration_count + 1,
-                        final_severity = ?,
-                        verification_tier = ?,
-                        sachet_alert_id = COALESCE(?, sachet_alert_id),
-                        perception_json = ?,
-                        urgency_rubric_json = ?,
-                        is_safeguarded = ?,
-                        supply_cap_flagged = ?,
-                        updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        merged_sev,
-                        verification_tier,
-                        sachet_alert_id,
-                        perception.model_dump_json(),
-                        json.dumps(urgency_rubric),
-                        int(merged_safeguard),
-                        int(merged_supply),
-                        ts,
-                        existing["id"],
-                    ),
-                )
-            else:
-                conn.execute(
-                    """
-                    UPDATE incidents
-                    SET corroboration_count = corroboration_count + 1,
-                        verification_tier = ?,
-                        sachet_alert_id = COALESCE(?, sachet_alert_id),
-                        is_safeguarded = ?,
-                        supply_cap_flagged = ?,
-                        updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        verification_tier,
-                        sachet_alert_id,
-                        int(merged_safeguard),
-                        int(merged_supply),
-                        ts,
-                        existing["id"],
-                    ),
-                )
-            conn.execute(
-                """
-                INSERT INTO raw_reports (
-                    id, incident_id, device_hash, raw_text, exif_json,
-                    perception_json, is_safeguarded, lat, lng, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    report_id,
-                    existing["id"],
-                    device_hash,
-                    raw_text,
-                    exif.model_dump_json(),
-                    perception.model_dump_json(),
-                    int(is_safeguarded),
-                    lat,
-                    lng,
-                    ts,
-                ),
+            count = self._update_corroborated_incident(
+                conn,
+                existing_id=existing["id"],
+                should_upgrade=should_upgrade,
+                merged_sev=merged_sev,
+                verification_tier=verification_tier,
+                sachet_alert_id=sachet_alert_id,
+                perception_json=perception_json,
+                urgency_rubric=urgency_rubric,
+                merged_safeguard=merged_safeguard,
+                merged_supply=merged_supply,
+                ts=ts,
             )
-            row = conn.execute(
-                "SELECT corroboration_count FROM incidents WHERE id = ?", (existing["id"],)
-            ).fetchone()
+            self._insert_raw_report(
+                conn,
+                report_id=report_id,
+                incident_id=existing["id"],
+                device_hash=device_hash,
+                raw_text=raw_text,
+                exif=exif,
+                perception_json=perception_json,
+                is_safeguarded=is_safeguarded,
+                lat=lat,
+                lng=lng,
+                ts=ts,
+            )
             conn.commit()
-            return existing["id"], False, int(row["corroboration_count"]), merged_sev, merged_supply
+            return existing["id"], False, count, merged_sev, merged_supply
         except Exception:
             conn.rollback()
             raise

@@ -98,10 +98,10 @@ def _project_dual_surface(
     resource_repo: ResourceRepository,
     model_used: str = "gemini-3.8-flash",
     fallback_used: bool = False,
-    final_severity_override: Optional[str] = None,
+    final_severity_override: Optional[Severity] = None,
 ) -> TriageResponse:
     decision = evaluate_severity(perception, sachet_alert=sachet_alert)
-    final_severity = final_severity_override or decision.final_severity
+    final_severity: Severity = final_severity_override or decision.final_severity
 
     provenance = classify_provenance(
         perception=perception,
@@ -131,7 +131,7 @@ def _project_dual_surface(
     victim_view = VictimView(
         incident_id=incident_id,
         primary_category=perception.primary_category,
-        final_severity=final_severity,  # type: ignore[arg-type]
+        final_severity=final_severity,
         summary_en=perception.summary_en,
         summary_hi=perception.summary_hi,
         immediate_steps=perception.immediate_steps[:4],
@@ -147,7 +147,7 @@ def _project_dual_surface(
     responder_view = ResponderView(
         incident_id=incident_id,
         primary_category=perception.primary_category,
-        final_severity=final_severity,  # type: ignore[arg-type]
+        final_severity=final_severity,
         urgency_rubric=decision.urgency_rubric,
         verification_tier=provenance.verification_tier,
         verification_badge=provenance.badge,

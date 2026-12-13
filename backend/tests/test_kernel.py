@@ -190,3 +190,16 @@ def test_guardrails_rah_veer_and_safeguarding_redaction():
     )
     assert coarsened.lat is None
     assert coarsened.plus_code == "[REDACTED_SAFEGUARDED]"
+
+    public_grid = coarsen_location_for_public(
+        LocationLayers(
+            lat=13.0827,
+            lng=80.2707,
+            plus_code="7M5233MC+3R",
+            landmark="My name is Ramesh Kumar at House No 12",
+        ),
+        is_safeguarded=False,
+    )
+    assert public_grid.accuracy_m == 500.0
+    assert public_grid.plus_code == "7M5233++"
+    assert "Ramesh Kumar" not in (public_grid.landmark or "")

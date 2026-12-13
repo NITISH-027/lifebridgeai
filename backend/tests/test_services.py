@@ -12,6 +12,7 @@ from backend.kernel.contracts import (
     CrisisPerceptionOutput,
     ExifMetadata,
     ModalityFinding,
+    RefineRequest,
 )
 from backend.main import create_app
 from backend.services.deduplicator import resolve_cluster_and_persist
@@ -19,6 +20,7 @@ from backend.services.gemini_perception import (
     PerceptionGateway,
     PerceptionResult,
     _apply_slot_refinement_locally,
+    _deterministic_fallback_perception,
 )
 from backend.services.sachet_sync import sync_sachet_feed
 
@@ -293,3 +295,125 @@ def test_api_error_paths_and_pagination(tmp_path: Path):
     ids1 = {item["incident_id"] for item in page1["incidents"]}
     ids2 = {item["incident_id"] for item in page2["incidents"]}
     assert ids1.isdisjoint(ids2)
+
+
+def test_deterministic_fallback_and_slot_refinement():
+    flood = _deterministic_fallback_perception(
+        "paani bhar gaya near submerged transformer, 2 bacche trapped",
+        has_image=True,
+        has_audio=False,
+    )
+    assert flood.primary_category == "FLOOD_WATERLOGGING"
+    assert "submerged_transformer" in flood.secondary_hazards
+    assert "children" in flood.vulnerable_groups
+    assert len(flood.visual_hazards) == 1
+
+    gas = _deterministic_fallback_perception("lpg gas leak in kitchen", False, True)
+    assert gas.primary_category == "FIRE_GAS_LEAK"
+    assert "gas_leak" in gas.secondary_hazards
+    assert len(gas.audio_cues) == 1
+
+    refined = _apply_slot_refinement_locally(
+        flood,
+        RefineRequest(
+            injury_status="severe",
+            trapped_indoors=True,
+            conscious_breathing=False,
+            exact_location="Main Road",
+        ),
+    )
+    assert "trapped_indoors" in refined.secondary_hazards
+    assert "unconscious" in refined.secondary_hazards
+    assert refined.spoken_landmark == "Main Road"
+
+
+def test_corroboration_preserves_critical_citations_and_refine_floor(tmp_path: Path):
+    class SequenceGateway:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def perceive(self, *, text, image_bytes, image_mime, audio_bytes, audio_mime):
+            self.calls += 1
+            if self.calls == 1:
+                return PerceptionResult(
+                    output=CrisisPerceptionOutput(
+                        detected_language="en",
+                        is_likely_forwarded_message=False,
+                        primary_category="FLOOD_WATERLOGGING",
+                        secondary_hazards=["submerged_transformer"],
+                        text_claims=[],
+                        visual_hazards=[
+                            ModalityFinding(
+                                claim="Submerged transformer",
+                                evidence="photo bbox",
+                                inferred_severity="CRITICAL",
+                            )
+                        ],
+                        audio_cues=[],
+                        missing_critical_slots=["water_rising"],
+                        immediate_steps=[BilingualStep(step_en="Stay clear", step_hi="दूर रहें")],
+                        summary_en="Submerged transformer in floodwater",
+                        summary_hi="पानी में डूबा ट्रांसफार्मर",
+                    ),
+                    model_used="stub",
+                    fallback_used=False,
+                )
+            return PerceptionResult(
+                output=CrisisPerceptionOutput(
+                    detected_language="en",
+                    is_likely_forwarded_message=False,
+                    primary_category="FLOOD_WATERLOGGING",
+                    secondary_hazards=[],
+                    text_claims=[
+                        ModalityFinding(
+                            claim="Minor puddle",
+                            evidence="calm text",
+                            inferred_severity="LOW",
+                        )
+                    ],
+                    visual_hazards=[],
+                    audio_cues=[],
+                    missing_critical_slots=[],
+                    immediate_steps=[BilingualStep(step_en="Wait", step_hi="रुकें")],
+                    summary_en="Minor puddle",
+                    summary_hi="मामूली पानी",
+                ),
+                model_used="stub",
+                fallback_used=False,
+            )
+
+        async def refine(self, *, current, slots):
+            return PerceptionResult(
+                output=_apply_slot_refinement_locally(current, slots),
+                model_used="stub",
+                fallback_used=False,
+            )
+
+    app = create_app(
+        db_path=str(tmp_path / "corrob.db"),
+        gateway=SequenceGateway(),
+        enable_background_sachet=False,
+    )
+    client = TestClient(app)
+
+    r1 = client.post(
+        "/api/v1/triage",
+        data={"text": "flood", "lat": "13.0827", "lng": "80.2707", "device_hash": "d1"},
+    ).json()
+    r2 = client.post(
+        "/api/v1/triage",
+        data={"text": "puddle", "lat": "13.0828", "lng": "80.2708", "device_hash": "d2"},
+    ).json()
+    assert r2["incident_id"] == r1["incident_id"]
+    assert r2["responder_view"]["final_severity"] == "CRITICAL"
+    assert r2["responder_view"]["corroboration_count"] == 2
+    assert any(
+        c["claim"] == "Submerged transformer"
+        for c in r2["responder_view"]["evidence_citations"]
+    )
+
+    refined = client.patch(
+        f"/api/v1/incidents/{r1['incident_id']}/refine",
+        json={"water_rising": False},
+    ).json()
+    assert refined["responder_view"]["final_severity"] == "CRITICAL"

@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Optional
 
 from ..db import SQLiteStore
-from ..kernel.contracts import CrisisPerceptionOutput, ExifMetadata, Severity
+from ..kernel.contracts import CrisisPerceptionOutput, ExifMetadata, Severity, VerificationTier
 from ..kernel.triage_engine import SEVERITY_ORDER
 
 
@@ -26,7 +26,7 @@ def resolve_cluster_and_persist(
     store: SQLiteStore,
     perception: CrisisPerceptionOutput,
     evaluated_severity: Severity,
-    verification_tier: str,
+    verification_tier: VerificationTier,
     urgency_rubric: list[str],
     is_safeguarded: bool,
     sachet_alert_id: Optional[str],
@@ -46,7 +46,7 @@ def resolve_cluster_and_persist(
         primary_category=perception.primary_category,
         evaluated_severity=evaluated_severity,
         severity_order=SEVERITY_ORDER,
-        verification_tier=verification_tier,  # type: ignore[arg-type]
+        verification_tier=verification_tier,
         urgency_rubric=urgency_rubric,
         is_safeguarded=is_safeguarded,
         sachet_alert_id=sachet_alert_id,

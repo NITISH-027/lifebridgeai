@@ -17,10 +17,12 @@ const PUBLIC_GUARANTEES = [
 export function ExportScreen({ incidentId, apiBase, onBack }: ExportScreenProps) {
   const [selectedMode, setSelectedMode] = useState<"public" | "authority">("public");
   const [exportJson, setExportJson] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   async function handleGenerate() {
     setLoading(true);
+    setErrorMsg(null);
     try {
       const headers: Record<string, string> = {};
       if (selectedMode === "authority") {
@@ -33,7 +35,16 @@ export function ExportScreen({ incidentId, apiBase, onBack }: ExportScreenProps)
       if (res.ok) {
         const data = await res.json();
         setExportJson(JSON.stringify(data, null, 2));
+      } else {
+        setExportJson(null);
+        setErrorMsg(
+          res.status === 401
+            ? "Authority export denied (401): invalid or missing X-Authority-Key."
+            : `Export failed (HTTP ${res.status}).`
+        );
       }
+    } catch {
+      setErrorMsg("Network error while generating export packet.");
     } finally {
       setLoading(false);
     }
@@ -162,6 +173,16 @@ export function ExportScreen({ incidentId, apiBase, onBack }: ExportScreenProps)
           {loading ? "Generating..." : "Generate"}
         </button>
       </div>
+
+      {errorMsg && (
+        <div
+          role="alert"
+          style={{ fontSize: "var(--text-label)", color: "var(--color-danger-dot)" }}
+          className="lb-card p-4 font-semibold"
+        >
+          {errorMsg}
+        </div>
+      )}
 
       {exportJson && (
         <div className="lb-card p-6">
