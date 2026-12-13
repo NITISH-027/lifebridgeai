@@ -13,6 +13,7 @@ from ..kernel.contracts import (
     RefineRequest,
     ResponderView,
     SachetAlert,
+    Severity,
     TriageResponse,
     VictimView,
 )
@@ -26,7 +27,7 @@ from ..kernel.provenance import (
     classify_provenance,
 )
 from ..kernel.resource_router import ResourceRepository, resolve_resources
-from ..kernel.triage_engine import evaluate_severity
+from ..kernel.triage_engine import SEVERITY_ORDER, evaluate_severity
 from .deduplicator import resolve_cluster_and_persist
 from .gemini_perception import PerceptionGateway
 from .sachet_sync import match_sachet_alert
@@ -300,10 +301,16 @@ def refine_incident_pipeline(
     effective_landmark = slots.exact_location or row["landmark"]
     sachet_alert = match_sachet_alert(store, effective_landmark)
     decision = evaluate_severity(refined, sachet_alert=sachet_alert)
+    existing_sev: Severity = row["final_severity"]
+    final_severity: Severity = (
+        decision.final_severity
+        if SEVERITY_ORDER[decision.final_severity] >= SEVERITY_ORDER[existing_sev]
+        else existing_sev
+    )
 
     store.update_incident_after_refine(
         incident_id=incident_id,
-        final_severity=decision.final_severity,
+        final_severity=final_severity,
         perception=refined,
         urgency_rubric=decision.urgency_rubric,
         landmark=effective_landmark,
@@ -327,6 +334,7 @@ def refine_incident_pipeline(
         resource_repo=resource_repo,
         model_used=refined_res.model_used,
         fallback_used=refined_res.fallback_used,
+        final_severity_override=final_severity,
     )
 
 
