@@ -39,79 +39,31 @@ def resolve_cluster_and_persist(
     exif: ExifMetadata,
     now: Optional[datetime] = None,
 ) -> ClusterResolution:
-    """Cluster reports within 300m and 30 minutes of the same primary_category."""
-    supply_cap_flagged = False
-    if perception.primary_category == "FOOD_WATER_SHORTAGE":
-        supply_cap_flagged = store.has_recent_supply_request(
-            device_hash=device_hash, lat=lat, lng=lng, hours=12, now=now
-        )
-
-    existing = store.find_matching_incident(
-        category=perception.primary_category,
-        lat=lat,
-        lng=lng,
-        radius_m=300.0,
-        window_minutes=30,
-        now=now,
-    )
-
-    if existing is None:
-        incident_id = f"INC-{uuid.uuid4().hex[:8].upper()}"
-        store.create_incident_and_report(
-            incident_id=incident_id,
-            primary_category=perception.primary_category,
-            final_severity=evaluated_severity,
-            lat=lat,
-            lng=lng,
-            plus_code=plus_code,
-            landmark=landmark,
-            verification_tier=verification_tier,  # type: ignore[arg-type]
-            sachet_alert_id=sachet_alert_id,
-            perception=perception,
-            urgency_rubric=urgency_rubric,
-            is_safeguarded=is_safeguarded,
-            supply_cap_flagged=supply_cap_flagged,
-            device_hash=device_hash,
-            raw_text=raw_text,
-            exif=exif,
-            now=now,
-        )
-        return ClusterResolution(
-            incident_id=incident_id,
-            is_new_incident=True,
-            corroboration_count=1,
-            merged_severity=evaluated_severity,
-            supply_cap_flagged=supply_cap_flagged,
-        )
-
-    existing_sev: Severity = existing["final_severity"]
-    merged_sev: Severity = (
-        evaluated_severity
-        if SEVERITY_ORDER[evaluated_severity] >= SEVERITY_ORDER[existing_sev]
-        else existing_sev
-    )
-
-    _, count = store.attach_corroborating_report(
-        incident_id=existing["id"],
-        final_severity=merged_sev,
+    """Cluster reports within 300m and 30 minutes atomically inside BEGIN IMMEDIATE."""
+    candidate_id = f"INC-{uuid.uuid4().hex[:8].upper()}"
+    incident_id, is_new, count, merged_sev, supply_cap_flagged = store.cluster_and_persist_atomic(
+        new_incident_id=candidate_id,
+        primary_category=perception.primary_category,
+        evaluated_severity=evaluated_severity,
+        severity_order=SEVERITY_ORDER,
         verification_tier=verification_tier,  # type: ignore[arg-type]
-        sachet_alert_id=sachet_alert_id,
-        perception=perception,
         urgency_rubric=urgency_rubric,
         is_safeguarded=is_safeguarded,
-        supply_cap_flagged=supply_cap_flagged or bool(existing["supply_cap_flagged"]),
+        sachet_alert_id=sachet_alert_id,
+        lat=lat,
+        lng=lng,
+        plus_code=plus_code,
+        landmark=landmark,
         device_hash=device_hash,
         raw_text=raw_text,
         exif=exif,
-        lat=lat,
-        lng=lng,
+        perception=perception,
         now=now,
     )
-
     return ClusterResolution(
-        incident_id=existing["id"],
-        is_new_incident=False,
+        incident_id=incident_id,
+        is_new_incident=is_new,
         corroboration_count=count,
         merged_severity=merged_sev,
-        supply_cap_flagged=supply_cap_flagged or bool(existing["supply_cap_flagged"]),
+        supply_cap_flagged=supply_cap_flagged,
     )
