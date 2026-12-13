@@ -1,0 +1,242 @@
+"""Tests for 300m/30min deduplication, 12h supply cap, SACHET ETag sync, and API tracer bullet."""
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import httpx
+from fastapi.testclient import TestClient
+
+from backend.db import SQLiteStore
+from backend.kernel.contracts import (
+    BilingualStep,
+    CrisisPerceptionOutput,
+    ExifMetadata,
+    ModalityFinding,
+)
+from backend.main import create_app
+from backend.services.deduplicator import resolve_cluster_and_persist
+from backend.services.gemini_perception import (
+    PerceptionGateway,
+    PerceptionResult,
+    _apply_slot_refinement_locally,
+)
+from backend.services.sachet_sync import sync_sachet_feed
+
+
+class StubPerceptionGateway:
+    def perceive(self, *, text, image_bytes, image_mime, audio_bytes, audio_mime):
+        return PerceptionResult(
+            output=CrisisPerceptionOutput(
+                detected_language="hinglish",
+                is_likely_forwarded_message=False,
+                primary_category="FLOOD_WATERLOGGING",
+                secondary_hazards=["submerged_transformer"],
+                text_claims=[
+                    ModalityFinding(
+                        claim="Flood water near street",
+                        evidence='text: "paani bhar gaya"',
+                        inferred_severity="MEDIUM",
+                    )
+                ],
+                visual_hazards=[
+                    ModalityFinding(
+                        claim="Submerged transformer in standing water",
+                        evidence="image: bottom-right",
+                        inferred_severity="CRITICAL",
+                    )
+                ],
+                audio_cues=[],
+                vulnerable_groups=["children"],
+                spoken_landmark="T Nagar Chennai",
+                missing_critical_slots=["water_rising", "victim_count"],
+                immediate_steps=[
+                    BilingualStep(
+                        step_en="Stay away from electric poles.",
+                        step_hi="बिजली के खंभों से दूर रहें।",
+                    )
+                ],
+                summary_en="Flooding with submerged transformer and children nearby.",
+                summary_hi="जलभराव और डूबा हुआ ट्रांसफार्मर, पास में बच्चे हैं।",
+            ),
+            model_used="stub-test-model",
+            fallback_used=False,
+        )
+
+    def refine(self, *, current, slots):
+        return PerceptionResult(
+            output=_apply_slot_refinement_locally(current, slots),
+            model_used="stub-test-model",
+            fallback_used=False,
+        )
+
+
+def test_deduplication_300m_and_supply_cap(tmp_path: Path):
+    store = SQLiteStore(str(tmp_path / "test.db"))
+    p = StubPerceptionGateway().perceive(
+        text="flood", image_bytes=None, image_mime="image/webp", audio_bytes=None, audio_mime="audio/webm"
+    ).output
+    now = datetime.now(timezone.utc)
+
+    r1 = resolve_cluster_and_persist(
+        store=store,
+        perception=p,
+        evaluated_severity="CRITICAL",
+        verification_tier="DIRECT_UNVERIFIED_MEDIA",
+        urgency_rubric=["+3 Hard Red Flag"],
+        is_safeguarded=False,
+        sachet_alert_id=None,
+        lat=13.0827,
+        lng=80.2707,
+        plus_code="7M5233MC+3R",
+        landmark="T Nagar",
+        device_hash="dev-1",
+        raw_text="flood 1",
+        exif=ExifMetadata(),
+        now=now,
+    )
+    # 100m away within 5 minutes -> should merge
+    r2 = resolve_cluster_and_persist(
+        store=store,
+        perception=p,
+        evaluated_severity="HIGH",
+        verification_tier="CORROBORATED_MULTI_REPORT",
+        urgency_rubric=["+2 Corroborated"],
+        is_safeguarded=False,
+        sachet_alert_id=None,
+        lat=13.0834,
+        lng=80.2712,
+        plus_code="7M5233MC+3R",
+        landmark="T Nagar",
+        device_hash="dev-2",
+        raw_text="flood 2",
+        exif=ExifMetadata(),
+        now=now + timedelta(minutes=5),
+    )
+    assert r1.is_new_incident is True
+    assert r2.is_new_incident is False
+    assert r2.incident_id == r1.incident_id
+    assert r2.corroboration_count == 2
+    assert r2.merged_severity == "CRITICAL"
+
+    # Food shortage 12-hour duplicate cap
+    food_p = p.model_copy(update={"primary_category": "FOOD_WATER_SHORTAGE", "secondary_hazards": []})
+    f1 = resolve_cluster_and_persist(
+        store=store,
+        perception=food_p,
+        evaluated_severity="MEDIUM",
+        verification_tier="DIRECT_UNVERIFIED_MEDIA",
+        urgency_rubric=[],
+        is_safeguarded=False,
+        sachet_alert_id=None,
+        lat=12.9716,
+        lng=77.5946,
+        plus_code="7J4V",
+        landmark="BLR",
+        device_hash="dev-food",
+        raw_text="need food",
+        exif=ExifMetadata(),
+        now=now,
+    )
+    f2 = resolve_cluster_and_persist(
+        store=store,
+        perception=food_p,
+        evaluated_severity="MEDIUM",
+        verification_tier="DIRECT_UNVERIFIED_MEDIA",
+        urgency_rubric=[],
+        is_safeguarded=False,
+        sachet_alert_id=None,
+        lat=12.9716,
+        lng=77.5946,
+        plus_code="7J4V",
+        landmark="BLR",
+        device_hash="dev-food",
+        raw_text="need food again",
+        exif=ExifMetadata(),
+        now=now + timedelta(hours=2),
+    )
+    assert f1.supply_cap_flagged is False
+    assert f2.supply_cap_flagged is True
+
+
+async def _run_sachet_etag_test(tmp_path: Path):
+    store = SQLiteStore(str(tmp_path / "sachet.db"))
+    xml_body = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <guid>NDMA-001</guid>
+        <title>Red Alert - Heavy Rain / Flood</title>
+        <description>Chennai and Tiruvallur districts</description>
+      </item>
+    </channel></rss>"""
+
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if request.headers.get("If-None-Match") == '"etag-1"':
+            return httpx.Response(304)
+        return httpx.Response(200, text=xml_body, headers={"ETag": '"etag-1"'})
+
+    transport = httpx.MockTransport(handler)
+    status1 = await sync_sachet_feed(store, transport=transport)
+    status2 = await sync_sachet_feed(store, transport=transport)
+    assert status1 == "updated:1"
+    assert status2 == "not_modified"
+    assert len(store.list_sachet_alerts("Chennai")) == 1
+
+
+def test_sachet_etag_caching(tmp_path: Path):
+    import asyncio
+
+    asyncio.run(_run_sachet_etag_test(tmp_path))
+
+
+def test_api_tracer_bullet_end_to_end(tmp_path: Path):
+    app = create_app(
+        db_path=str(tmp_path / "api.db"),
+        gateway=StubPerceptionGateway(),
+        enable_background_sachet=False,
+    )
+    client = TestClient(app)
+
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["verified_resources"] >= 11
+
+    triage_res = client.post(
+        "/api/v1/triage",
+        data={
+            "text": "paani bhar gaya near 9876543210",
+            "lat": "13.0827",
+            "lng": "80.2707",
+            "plus_code": "7M5233MC+3R",
+            "landmark": "T Nagar Chennai",
+            "device_hash": "dev-abc",
+        },
+    )
+    assert triage_res.status_code == 200
+    body = triage_res.json()
+    inc_id = body["incident_id"]
+    assert body["victim_view"]["final_severity"] == "CRITICAL"
+    assert any(h["phone"] == "1098" for h in body["victim_view"]["verified_helplines"])
+    assert "sms:112?body=" in body["victim_view"]["sms_fallback_uri"]
+    assert body["responder_view"]["verification_tier"] == "DIRECT_UNVERIFIED_MEDIA"
+
+    refine_res = client.patch(
+        f"/api/v1/incidents/{inc_id}/refine",
+        json={"water_rising": True, "victim_count": 4},
+    )
+    assert refine_res.status_code == 200
+    assert "water_rising" not in refine_res.json()["victim_view"]["missing_critical_slots"]
+
+    list_res = client.get("/api/v1/incidents?severity=CRITICAL")
+    assert list_res.status_code == 200
+    assert list_res.json()["count"] == 1
+
+    pub_export = client.get(f"/api/v1/incidents/{inc_id}/export?mode=public")
+    assert pub_export.status_code == 200
+    assert pub_export.json()["incident"]["location"]["accuracy_m"] == 500.0
+
+    auth_export = client.get(f"/api/v1/incidents/{inc_id}/export?mode=authority")
+    assert auth_export.status_code == 200
+    assert auth_export.json()["incident"]["location"]["lat"] == 13.0827

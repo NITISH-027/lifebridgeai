@@ -1,0 +1,145 @@
+[
+  {
+    "id": "erss-112",
+    "name": "Pan-India Emergency Response Support System (ERSS)",
+    "category_tags": ["UNIVERSAL", "POLICE", "FIRE", "MEDICAL", "FLOOD_WATERLOGGING", "ROAD_ACCIDENT", "PUBLIC_SAFETY_VIOLENCE", "FIRE_GAS_LEAK", "MISSING_PERSON", "ELECTRICAL_STRUCTURAL", "OTHER"],
+    "state": "ALL",
+    "district": "ALL",
+    "phone": "112",
+    "sms_supported": true,
+    "is_24x7": true,
+    "verified_source": "MHA / Government of India"
+  },
+  {
+    "id": "amb-108",
+    "name": "National Emergency Ambulance Service",
+    "category_tags": ["MEDICAL_EMERGENCY", "ROAD_ACCIDENT", "FIRE_GAS_LEAK", "ELECTRICAL_STRUCTURAL"],
+    "state": "ALL",
+    "district": "ALL",
+    "phone": "108",
+    "sms_supported": false,
+    "is_24x7": true,
+    "verified_source": "NHM / State EMS"
+  },
+  {
+    "id": "mat-102",
+    "name": "Maternal & Infant Emergency Ambulance",
+    "category_tags": ["MATERNAL_102", "MEDICAL_EMERGENCY"],
+    "state": "ALL",
+    "district": "ALL",
+    "phone": "102",
+    "sms_supported": false,
+    "is_24x7": true,
+    "verified_source": "National Health Mission"
+  },
+  {
+    "id": "nhai-1033",
+    "name": "NHAI National Highway Accident Helpline",
+    "category_tags": ["ROAD_ACCIDENT", "NATIONAL_HIGHWAY"],
+    "state": "ALL",
+    "district": "ALL",
+    "phone": "1033",
+    "sms_supported": false,
+    "is_24x7": true,
+    "verified_source": "NHAI / MoRTH"
+  },
+  {
+    "id": "sdma-1070",
+    "name": "State Disaster Management Authority Relief Helpline",
+    "category_tags": ["FLOOD_WATERLOGGING", "FOOD_WATER_SHORTAGE", "DISASTER_RELIEF"],
+    "state": "ALL",
+    "district": "ALL",
+    "phone": "1070",
+    "sms_supported": false,
+    "is_24x7": true,
+    "verified_source": "SDMA"
+  },
+  {
+    "id": "ndma-1078",
+    "name": "NDMA National Disaster Helpline",
+    "category_tags": ["FLOOD_WATERLOGGING", "DISASTER_RELIEF", "ELECTRICAL_STRUCTURAL"],
+    "state": "ALL",
+    "district": "ALL",
+    "phone": "1078",
+    "sms_supported": false,
+    "is_24x7": true,
+    "verified_source": "NDMA"
+  },
+  {
+    "id": "childline-1098",
+    "name": "CHILDLINE India Emergency Helpline",
+    "category_tags": ["CHILDREN", "MISSING_PERSON", "PUBLIC_SAFETY_VIOLENCE"],
+    "state": "ALL",
+    "district": "ALL",
+    "phone": "1098",
+    "sms_supported": false,
+    "is_24x7": true,
+    "verified_source": "Ministry of Women & Child Development"
+  },
+  {
+    "id": "women-181",
+    "name": "Women Helpline (Abhayam / Sakhi)",
+    "category_tags": ["PUBLIC_SAFETY_VIOLENCE", "DOMESTIC_ABUSE", "MISSING_PERSON"],
+    "state": "ALL",
+    "district": "ALL",
+    "phone": "181",
+    "sms_supported": false,
+    "is_24x7": true,
+    "verified_source": "Ministry of Women & Child Development"
+  },
+  {
+    "id": "women-police-1091",
+    "name": "Women Police Distress Helpline",
+    "category_tags": ["PUBLIC_SAFETY_VIOLENCE", "DOMESTIC_ABUSE"],
+    "state": "ALL",
+    "district": "ALL",
+    "phone": "1091",
+    "sms_supported": false,
+    "is_24x7": true,
+    "verified_source": "State Police"
+  },
+  {
+    "id": "lpg-1906",
+    "name": "LPG Gas Leak Emergency Helpline",
+    "category_tags": ["FIRE_GAS_LEAK", "GAS_LEAK"],
+    "state": "ALL",
+    "district": "ALL",
+    "phone": "1906",
+    "sms_supported": false,
+    "is_24x7": true,
+    "verified_source": "MoPNG / Oil Marketing Companies"
+  },
+  {
+    "id": "poison-aiims",
+    "name": "National Poisons Information Centre (AIIMS)",
+    "category_tags": ["POISONING", "MEDICAL_EMERGENCY"],
+    "state": "ALL",
+    "district": "ALL",
+    "phone": "1800-116-117",
+    "sms_supported": false,
+    "is_24x7": true,
+    "verified_source": "AIIMS New Delhi"
+  },
+  {
+    "id": "ngo-goonj-relief",
+    "name": "Goonj Disaster Relief & Ration Coordination",
+    "category_tags": ["FOOD_WATER_SHORTAGE", "FLOOD_WATERLOGGING", "NGO_RELIEF"],
+    "state": "ALL",
+    "district": "ALL",
+    "phone": "011-26972351",
+    "sms_supported": false,
+    "is_24x7": false,
+    "verified_source": "Verified NGO Registry"
+  },
+  {
+    "id": "ngo-khalsa-aid",
+    "name": "Khalsa Aid India Emergency Relief",
+    "category_tags": ["FOOD_WATER_SHORTAGE", "FLOOD_WATERLOGGING", "NGO_RELIEF"],
+    "state": "ALL",
+    "district": "ALL",
+    "phone": "1800-120-7888",
+    "sms_supported": false,
+    "is_24x7": false,
+    "verified_source": "Verified NGO Registry"
+  }
+]

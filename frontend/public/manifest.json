@@ -1,0 +1,10 @@
+{
+  "name": "LIFEBridge AI",
+  "short_name": "LIFEBridge",
+  "description": "Hybrid Neuro-Symbolic Crisis Response PWA for India",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#dc2626",
+  "icons": []
+}
