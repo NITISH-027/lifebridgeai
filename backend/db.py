@@ -473,6 +473,7 @@ class SQLiteStore:
                     SELECT * FROM sachet_alerts_cache
                     WHERE area_desc LIKE ? OR polygon_or_district LIKE ?
                     ORDER BY fetched_at DESC
+                    LIMIT 50
                     """,
                     (like, like),
                 ).fetchall()
