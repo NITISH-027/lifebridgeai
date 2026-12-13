@@ -240,3 +240,44 @@ def test_api_tracer_bullet_end_to_end(tmp_path: Path):
     auth_export = client.get(f"/api/v1/incidents/{inc_id}/export?mode=authority")
     assert auth_export.status_code == 200
     assert auth_export.json()["incident"]["location"]["lat"] == 13.0827
+
+
+def test_api_error_paths_and_pagination(tmp_path: Path):
+    app = create_app(
+        db_path=str(tmp_path / "errors.db"),
+        gateway=StubPerceptionGateway(),
+        enable_background_sachet=False,
+    )
+    client = TestClient(app)
+
+    # Empty modality returns 400
+    empty_res = client.post("/api/v1/triage", data={"device_hash": "dev-empty"})
+    assert empty_res.status_code == 400
+
+    # Unknown incident id returns 404 on refine and export
+    assert (
+        client.patch("/api/v1/incidents/INC-MISSING/refine", json={"water_rising": True}).status_code
+        == 404
+    )
+    assert client.get("/api/v1/incidents/INC-MISSING/export?mode=public").status_code == 404
+
+    # Seed 3 distinct incidents (>300m apart) and verify limit + offset
+    for idx in range(3):
+        r = client.post(
+            "/api/v1/triage",
+            data={
+                "text": f"flood report {idx}",
+                "lat": str(13.0 + idx * 0.05),
+                "lng": "80.2",
+                "device_hash": f"dev-{idx}",
+            },
+        )
+        assert r.status_code == 200
+
+    page1 = client.get("/api/v1/incidents?limit=2&offset=0").json()
+    page2 = client.get("/api/v1/incidents?limit=2&offset=2").json()
+    assert page1["count"] == 2
+    assert page2["count"] == 1
+    ids1 = {item["incident_id"] for item in page1["incidents"]}
+    ids2 = {item["incident_id"] for item in page2["incidents"]}
+    assert ids1.isdisjoint(ids2)
