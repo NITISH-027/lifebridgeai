@@ -207,7 +207,7 @@ def run_triage_pipeline(
     perception = perception_res.output
 
     effective_landmark = landmark or perception.spoken_landmark
-    sachet_alert = match_sachet_alert(store, effective_landmark)
+    sachet_alert = match_sachet_alert(store, effective_landmark, lat=lat, lng=lng)
     decision = evaluate_severity(perception, sachet_alert=sachet_alert)
     guardrails = build_guardrails(perception)
 
@@ -299,7 +299,9 @@ def refine_incident_pipeline(
     exif = _load_exif_for_incident(store, incident_id)
 
     effective_landmark = slots.exact_location or row["landmark"]
-    sachet_alert = match_sachet_alert(store, effective_landmark)
+    sachet_alert = match_sachet_alert(
+        store, effective_landmark, lat=row["lat"], lng=row["lng"]
+    )
     decision = evaluate_severity(refined, sachet_alert=sachet_alert)
     existing_sev: Severity = row["final_severity"]
     final_severity: Severity = (
@@ -351,7 +353,9 @@ def row_to_responder_view(
         plus_code=row["plus_code"],
         landmark=row["landmark"],
     )
-    sachet_alert = match_sachet_alert(store, row["landmark"])
+    sachet_alert = match_sachet_alert(
+        store, row["landmark"], lat=row["lat"], lng=row["lng"]
+    )
     projected = _project_dual_surface(
         incident_id=row["id"],
         perception=perception,

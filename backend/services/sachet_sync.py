@@ -3,20 +3,25 @@
 from __future__ import annotations
 
 import logging
+import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import httpx
 
 from ..db import SQLiteStore
 from ..kernel.contracts import SachetAlert
+from ..kernel.provenance import haversine_meters
 
 logger = logging.getLogger(__name__)
 
 SACHET_CAP_FEED_URL = "https://sachet.ndma.gov.in/CapFeed"
 SACHET_CONNECT_TIMEOUT_SECONDS = 3.0
 SACHET_READ_TIMEOUT_SECONDS = 8.0
+SACHET_GPS_RADIUS_METERS = 50_000.0
+_COORD_PAIR_RE = re.compile(r"(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)")
+_GENERIC_LANDMARK_TOKENS = frozenset({"road", "near", "main", "shop", "street", "lane", "area"})
 
 
 def _parse_rss_items(items: List[ET.Element], etag: Optional[str]) -> List[SachetAlert]:
@@ -103,16 +108,58 @@ async def sync_sachet_feed(
         return "cached_fallback"
 
 
+def _extract_alert_coords(text: str) -> List[Tuple[float, float]]:
+    return [(float(m.group(1)), float(m.group(2))) for m in _COORD_PAIR_RE.finditer(text)]
+
+
+def _extract_district_hint(landmark: Optional[str], district: Optional[str]) -> Optional[str]:
+    if district and district.strip():
+        return district.strip().lower()
+    if landmark and "," in landmark:
+        tail = landmark.split(",")[-1].strip().lower()
+        if len(tail) >= 3:
+            return tail
+    return None
+
+
 def match_sachet_alert(
     store: SQLiteStore,
     landmark: Optional[str],
+    lat: Optional[float] = None,
+    lng: Optional[float] = None,
+    district: Optional[str] = None,
 ) -> Optional[SachetAlert]:
-    """Cross-check incident landmark/district against locally cached SACHET alerts."""
+    """Cross-check incident district and GPS distance against cached SACHET alerts; fallback to landmark."""
     alerts = store.list_sachet_alerts()
     if not alerts:
         return None
+
+    district_hint = _extract_district_hint(landmark, district)
+
+    if lat is not None and lng is not None:
+        for alert in alerts:
+            haystack = f"{alert.area_desc} {alert.polygon_or_district}".lower()
+            district_match = bool(district_hint and district_hint in haystack)
+            coords = _extract_alert_coords(alert.polygon_or_district)
+            distance_match = any(
+                haversine_meters(lat, lng, alat, alng) <= SACHET_GPS_RADIUS_METERS
+                for alat, alng in coords
+            )
+            if distance_match or district_match:
+                return alert
+
+    if district_hint:
+        for alert in alerts:
+            haystack = f"{alert.area_desc} {alert.polygon_or_district}".lower()
+            if district_hint in haystack:
+                return alert
+
     if landmark:
-        tokens = [t.lower() for t in landmark.split() if len(t) >= 3]
+        tokens = [
+            t.lower()
+            for t in landmark.replace(",", " ").split()
+            if len(t) >= 3 and t.lower() not in _GENERIC_LANDMARK_TOKENS
+        ]
         for alert in alerts:
             haystack = f"{alert.area_desc} {alert.polygon_or_district}".lower()
             if any(tok in haystack for tok in tokens):
