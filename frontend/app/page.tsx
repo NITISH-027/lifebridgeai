@@ -290,7 +290,7 @@ export default function CrisisIntakePage() {
                   rows={3}
                   placeholder="Water on the road outside my shop"
                   style={{ fontSize: "var(--text-body)", color: "var(--color-ink)" }}
-                  className="mt-2 w-full bg-transparent focus:outline-none"
+                  className="mt-2 w-full bg-transparent"
                 />
               </div>
 
@@ -383,7 +383,7 @@ export default function CrisisIntakePage() {
                     onChange={(e) => setLandmark(e.target.value)}
                     placeholder="e.g., T Nagar, Chennai"
                     style={{ fontSize: "var(--text-label)", color: "var(--color-ink)" }}
-                    className="mt-1 w-full bg-transparent focus:outline-none"
+                    className="mt-1 w-full bg-transparent"
                   />
                 </div>
               </div>
