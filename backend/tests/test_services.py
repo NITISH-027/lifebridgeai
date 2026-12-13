@@ -191,7 +191,8 @@ def test_sachet_etag_caching(tmp_path: Path):
     asyncio.run(_run_sachet_etag_test(tmp_path))
 
 
-def test_api_tracer_bullet_end_to_end(tmp_path: Path):
+def test_api_tracer_bullet_end_to_end(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("AUTHORITY_EXPORT_KEY", "test-authority-secret")
     app = create_app(
         db_path=str(tmp_path / "api.db"),
         gateway=StubPerceptionGateway(),
@@ -237,7 +238,14 @@ def test_api_tracer_bullet_end_to_end(tmp_path: Path):
     assert pub_export.status_code == 200
     assert pub_export.json()["incident"]["location"]["accuracy_m"] == 500.0
 
-    auth_export = client.get(f"/api/v1/incidents/{inc_id}/export?mode=authority")
+    # Missing or wrong X-Authority-Key returns 401
+    unauth_export = client.get(f"/api/v1/incidents/{inc_id}/export?mode=authority")
+    assert unauth_export.status_code == 401
+
+    auth_export = client.get(
+        f"/api/v1/incidents/{inc_id}/export?mode=authority",
+        headers={"X-Authority-Key": "test-authority-secret"},
+    )
     assert auth_export.status_code == 200
     assert auth_export.json()["incident"]["location"]["lat"] == 13.0827
 

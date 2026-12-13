@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from .db import SQLiteStore
@@ -199,7 +200,19 @@ def create_app(
     def export_incident(
         incident_id: str,
         mode: str = Query(default="public", pattern="^(public|authority)$"),
+        x_authority_key: Optional[str] = Header(default=None, alias="X-Authority-Key"),
     ) -> dict:
+        if mode == "authority":
+            expected_key = os.getenv("AUTHORITY_EXPORT_KEY", "")
+            if (
+                not expected_key
+                or not x_authority_key
+                or not hmac.compare_digest(x_authority_key, expected_key)
+            ):
+                raise HTTPException(
+                    status_code=401,
+                    detail="Invalid or missing X-Authority-Key for authority export.",
+                )
         packet = build_export_packet(
             incident_id=incident_id,
             mode=mode,

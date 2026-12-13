@@ -22,8 +22,13 @@ export function ExportScreen({ incidentId, apiBase, onBack }: ExportScreenProps)
   async function handleGenerate() {
     setLoading(true);
     try {
+      const headers: Record<string, string> = {};
+      if (selectedMode === "authority") {
+        headers["X-Authority-Key"] = process.env.NEXT_PUBLIC_AUTHORITY_KEY || "";
+      }
       const res = await fetch(
-        `${apiBase}/api/v1/incidents/${incidentId}/export?mode=${selectedMode}`
+        `${apiBase}/api/v1/incidents/${incidentId}/export?mode=${selectedMode}`,
+        { headers }
       );
       if (res.ok) {
         const data = await res.json();
