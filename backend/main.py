@@ -26,6 +26,23 @@ from .services.sachet_sync import sync_sachet_feed
 DATA_DIR = Path(__file__).parent / "data"
 RESOURCES_PATH = DATA_DIR / "india_verified_resources.json"
 SACHET_POLL_INTERVAL_SECONDS = 300
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_AUDIO_BYTES = 2 * 1024 * 1024
+
+
+async def _read_bounded_upload(upload: UploadFile, max_bytes: int, field_name: str) -> bytes:
+    if upload.size is not None and upload.size > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"{field_name} exceeds maximum allowed size of {max_bytes // (1024 * 1024)} MB.",
+        )
+    data = await upload.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"{field_name} exceeds maximum allowed size of {max_bytes // (1024 * 1024)} MB.",
+        )
+    return data
 
 
 def _parse_exif_json(exif_json: Optional[str]) -> ExifMetadata:
@@ -113,9 +130,17 @@ def create_app(
 
         exif = _parse_exif_json(exif_json)
 
-        image_bytes = await image_webp.read() if image_webp is not None else None
+        image_bytes = (
+            await _read_bounded_upload(image_webp, MAX_IMAGE_BYTES, "image_webp")
+            if image_webp is not None
+            else None
+        )
         image_mime = (image_webp.content_type or "image/webp") if image_webp else "image/webp"
-        audio_bytes = await audio.read() if audio is not None else None
+        audio_bytes = (
+            await _read_bounded_upload(audio, MAX_AUDIO_BYTES, "audio")
+            if audio is not None
+            else None
+        )
         audio_mime = (audio.content_type or "audio/webm") if audio else "audio/webm"
 
         return run_triage_pipeline(
