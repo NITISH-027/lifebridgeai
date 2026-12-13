@@ -99,9 +99,12 @@ def create_app(
     )
     app.state.container = container
 
+    extra_origins = [
+        o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()
+    ]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+        allow_origins=["http://localhost:3000", "http://127.0.0.1:3000", *extra_origins],
         allow_methods=["*"],
         allow_headers=["*"],
     )
