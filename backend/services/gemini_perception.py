@@ -69,14 +69,18 @@ class PerceptionGateway(Protocol):
         image_mime: str,
         audio_bytes: Optional[bytes],
         audio_mime: str,
-    ) -> PerceptionResult: ...
+    ) -> PerceptionResult:
+        """Extract structured multimodal crisis observations."""
+        ...
 
     async def refine(
         self,
         *,
         current: CrisisPerceptionOutput,
         slots: RefineRequest,
-    ) -> PerceptionResult: ...
+    ) -> PerceptionResult:
+        """Refine perception output using user-confirmed slot answers."""
+        ...
 
 
 class GeminiPerceptionGateway:
@@ -127,6 +131,7 @@ class GeminiPerceptionGateway:
         audio_bytes: Optional[bytes],
         audio_mime: str = "audio/webm",
     ) -> PerceptionResult:
+        """Call Gemini for multimodal perception with keyword fallback on failure."""
         if self._client is None:
             return PerceptionResult(
                 output=_deterministic_fallback_perception(text, bool(image_bytes), bool(audio_bytes)),
@@ -163,6 +168,7 @@ class GeminiPerceptionGateway:
         current: CrisisPerceptionOutput,
         slots: RefineRequest,
     ) -> PerceptionResult:
+        """Refine perception slots via Gemini with local slot-update fallback."""
         updated = _apply_slot_refinement_locally(current, slots)
         if self._client is None:
             return PerceptionResult(

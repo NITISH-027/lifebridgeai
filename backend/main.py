@@ -6,6 +6,7 @@ import asyncio
 import hmac
 import os
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -57,6 +58,70 @@ async def _read_bounded_upload(upload: UploadFile, max_bytes: int, field_name: s
     return data
 
 
+@dataclass(frozen=True)
+class TriageInput:
+    """Validated multipart form payload for /api/v1/triage."""
+
+    text: Optional[str]
+    image_bytes: Optional[bytes]
+    image_mime: str
+    audio_bytes: Optional[bytes]
+    audio_mime: str
+    exif: ExifMetadata
+    lat: Optional[float]
+    lng: Optional[float]
+    accuracy_m: Optional[float]
+    plus_code: Optional[str]
+    landmark: Optional[str]
+    device_hash: str
+
+    @classmethod
+    async def from_form(
+        cls,
+        *,
+        text: Optional[str],
+        image_webp: Optional[UploadFile],
+        audio: Optional[UploadFile],
+        exif_json: Optional[str],
+        lat: Optional[float],
+        lng: Optional[float],
+        accuracy_m: Optional[float],
+        plus_code: Optional[str],
+        landmark: Optional[str],
+        device_hash: str,
+    ) -> "TriageInput":
+        """Parse and bound multipart uploads and EXIF metadata before pipeline execution."""
+        if not text and image_webp is None and audio is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Provide at least one modality: text, image_webp, or audio.",
+            )
+        image_bytes = (
+            await _read_bounded_upload(image_webp, MAX_IMAGE_BYTES, "image_webp")
+            if image_webp is not None
+            else None
+        )
+        audio_bytes = (
+            await _read_bounded_upload(audio, MAX_AUDIO_BYTES, "audio")
+            if audio is not None
+            else None
+        )
+        return cls(
+            text=text,
+            image_bytes=image_bytes,
+            image_mime=(image_webp.content_type or "image/webp") if image_webp else "image/webp",
+            audio_bytes=audio_bytes,
+            audio_mime=(audio.content_type or "audio/webm") if audio else "audio/webm",
+            exif=_parse_exif_json(exif_json),
+            lat=lat,
+            lng=lng,
+            accuracy_m=accuracy_m,
+            plus_code=plus_code,
+            landmark=landmark,
+            device_hash=device_hash,
+        )
+
+
 def _get_container(request: Request) -> "AppContainer":
     return request.app.state.container
 
@@ -78,6 +143,7 @@ class AppContainer:
 
 @router.get("/health")
 def health(request: Request) -> dict:
+    """Return database and cache readiness metrics."""
     return _get_container(request).store.health_check()
 
 
@@ -95,40 +161,15 @@ async def triage(
     landmark: Optional[str] = Form(default=None),
     device_hash: str = Form(default="anonymous-device"),
 ) -> TriageResponse:
-    if not text and image_webp is None and audio is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Provide at least one modality: text, image_webp, or audio.",
-        )
-
+    """Ingest multimodal crisis evidence and return Victim and Responder views."""
+    payload = await TriageInput.from_form(
+        text=text, image_webp=image_webp, audio=audio, exif_json=exif_json,
+        lat=lat, lng=lng, accuracy_m=accuracy_m, plus_code=plus_code,
+        landmark=landmark, device_hash=device_hash,
+    )
     c = _get_container(request)
-    image_bytes = (
-        await _read_bounded_upload(image_webp, MAX_IMAGE_BYTES, "image_webp")
-        if image_webp is not None
-        else None
-    )
-    audio_bytes = (
-        await _read_bounded_upload(audio, MAX_AUDIO_BYTES, "audio")
-        if audio is not None
-        else None
-    )
-
     return await run_triage_pipeline(
-        store=c.store,
-        gateway=c.gateway,
-        resource_repo=c.resource_repo,
-        text=text,
-        image_bytes=image_bytes,
-        image_mime=(image_webp.content_type or "image/webp") if image_webp else "image/webp",
-        audio_bytes=audio_bytes,
-        audio_mime=(audio.content_type or "audio/webm") if audio else "audio/webm",
-        exif=_parse_exif_json(exif_json),
-        lat=lat,
-        lng=lng,
-        accuracy_m=accuracy_m,
-        plus_code=plus_code,
-        landmark=landmark,
-        device_hash=device_hash,
+        store=c.store, gateway=c.gateway, resource_repo=c.resource_repo, **payload.__dict__
     )
 
 
@@ -136,6 +177,7 @@ async def triage(
 async def refine_incident(
     request: Request, incident_id: str, slots: RefineRequest
 ) -> TriageResponse:
+    """Apply one-tap slot answers and re-run the deterministic safety kernel."""
     c = _get_container(request)
     res = await refine_incident_pipeline(
         incident_id=incident_id,
@@ -158,6 +200,7 @@ def list_incidents(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> dict:
+    """List active clustered incidents with optional filters and pagination."""
     c = _get_container(request)
     rows = c.store.list_incidents(
         severity=severity,
@@ -180,6 +223,7 @@ def export_incident(
     mode: str = Query(default="public", pattern="^(public|authority)$"),
     x_authority_key: Optional[str] = Header(default=None, alias="X-Authority-Key"),
 ) -> dict:
+    """Export an incident packet in public-safe or authenticated authority mode."""
     if mode == "authority":
         expected_key = os.getenv("AUTHORITY_EXPORT_KEY", "")
         if (
@@ -207,6 +251,7 @@ def export_incident(
 def get_sachet_alerts(
     request: Request, district: Optional[str] = Query(default=None)
 ) -> dict:
+    """Serve locally cached NDMA SACHET alerts with optional district filtering."""
     c = _get_container(request)
     alerts = c.store.list_sachet_alerts(district=district)
     return {
@@ -226,6 +271,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        """Manage background SACHET feed polling during app lifespan."""
         task: Optional[asyncio.Task[None]] = None
         if enable_background_sachet:
             async def _poll_loop() -> None:

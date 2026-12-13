@@ -6,7 +6,7 @@ from pathlib import Path
 import httpx
 from fastapi.testclient import TestClient
 
-from backend.db import SQLiteStore
+from backend.db import SQLiteStore, build_incident_draft
 from backend.kernel.contracts import (
     BilingualStep,
     CrisisPerceptionOutput,
@@ -15,7 +15,6 @@ from backend.kernel.contracts import (
     RefineRequest,
 )
 from backend.main import create_app
-from backend.services.deduplicator import resolve_cluster_and_persist
 from backend.services.gemini_perception import (
     PerceptionGateway,
     PerceptionResult,
@@ -83,81 +82,89 @@ def test_deduplication_300m_and_supply_cap(tmp_path: Path):
     ).output
     now = datetime.now(timezone.utc)
 
-    r1 = resolve_cluster_and_persist(
-        store=store,
-        perception=p,
-        evaluated_severity="CRITICAL",
-        verification_tier="DIRECT_UNVERIFIED_MEDIA",
-        urgency_rubric=["+3 Hard Red Flag"],
-        is_safeguarded=False,
-        sachet_alert_id=None,
-        lat=13.0827,
-        lng=80.2707,
-        plus_code="7M5233MC+3R",
-        landmark="T Nagar",
-        device_hash="dev-1",
-        raw_text="flood 1",
-        exif=ExifMetadata(),
+    r1 = store.cluster_and_persist_atomic(
+        build_incident_draft(
+            perception=p,
+            evaluated_severity="CRITICAL",
+            verification_tier="DIRECT_UNVERIFIED_MEDIA",
+            urgency_rubric=["+3 Hard Red Flag"],
+            is_safeguarded=False,
+            sachet_alert_id=None,
+            lat=13.0827,
+            lng=80.2707,
+            plus_code="7M5233MC+3R",
+            landmark="T Nagar",
+            device_hash="dev-1",
+            raw_text="flood 1",
+            exif=ExifMetadata(),
+            now=now,
+        ),
         now=now,
     )
     # 100m away within 5 minutes -> should merge
-    r2 = resolve_cluster_and_persist(
-        store=store,
-        perception=p,
-        evaluated_severity="HIGH",
-        verification_tier="CORROBORATED_MULTI_REPORT",
-        urgency_rubric=["+2 Corroborated"],
-        is_safeguarded=False,
-        sachet_alert_id=None,
-        lat=13.0834,
-        lng=80.2712,
-        plus_code="7M5233MC+3R",
-        landmark="T Nagar",
-        device_hash="dev-2",
-        raw_text="flood 2",
-        exif=ExifMetadata(),
+    r2 = store.cluster_and_persist_atomic(
+        build_incident_draft(
+            perception=p,
+            evaluated_severity="HIGH",
+            verification_tier="CORROBORATED_MULTI_REPORT",
+            urgency_rubric=["+2 Corroborated"],
+            is_safeguarded=False,
+            sachet_alert_id=None,
+            lat=13.0834,
+            lng=80.2712,
+            plus_code="7M5233MC+3R",
+            landmark="T Nagar",
+            device_hash="dev-2",
+            raw_text="flood 2",
+            exif=ExifMetadata(),
+            now=now + timedelta(minutes=5),
+        ),
         now=now + timedelta(minutes=5),
     )
-    assert r1.is_new_incident is True
-    assert r2.is_new_incident is False
+    assert r1.created is True
+    assert r2.created is False
     assert r2.incident_id == r1.incident_id
     assert r2.corroboration_count == 2
-    assert r2.merged_severity == "CRITICAL"
+    assert r2.final_severity == "CRITICAL"
 
     # Food shortage 12-hour duplicate cap
     food_p = p.model_copy(update={"primary_category": "FOOD_WATER_SHORTAGE", "secondary_hazards": []})
-    f1 = resolve_cluster_and_persist(
-        store=store,
-        perception=food_p,
-        evaluated_severity="MEDIUM",
-        verification_tier="DIRECT_UNVERIFIED_MEDIA",
-        urgency_rubric=[],
-        is_safeguarded=False,
-        sachet_alert_id=None,
-        lat=12.9716,
-        lng=77.5946,
-        plus_code="7J4V",
-        landmark="BLR",
-        device_hash="dev-food",
-        raw_text="need food",
-        exif=ExifMetadata(),
+    f1 = store.cluster_and_persist_atomic(
+        build_incident_draft(
+            perception=food_p,
+            evaluated_severity="MEDIUM",
+            verification_tier="DIRECT_UNVERIFIED_MEDIA",
+            urgency_rubric=[],
+            is_safeguarded=False,
+            sachet_alert_id=None,
+            lat=12.9716,
+            lng=77.5946,
+            plus_code="7J4V",
+            landmark="BLR",
+            device_hash="dev-food",
+            raw_text="need food",
+            exif=ExifMetadata(),
+            now=now,
+        ),
         now=now,
     )
-    f2 = resolve_cluster_and_persist(
-        store=store,
-        perception=food_p,
-        evaluated_severity="MEDIUM",
-        verification_tier="DIRECT_UNVERIFIED_MEDIA",
-        urgency_rubric=[],
-        is_safeguarded=False,
-        sachet_alert_id=None,
-        lat=12.9716,
-        lng=77.5946,
-        plus_code="7J4V",
-        landmark="BLR",
-        device_hash="dev-food",
-        raw_text="need food again",
-        exif=ExifMetadata(),
+    f2 = store.cluster_and_persist_atomic(
+        build_incident_draft(
+            perception=food_p,
+            evaluated_severity="MEDIUM",
+            verification_tier="DIRECT_UNVERIFIED_MEDIA",
+            urgency_rubric=[],
+            is_safeguarded=False,
+            sachet_alert_id=None,
+            lat=12.9716,
+            lng=77.5946,
+            plus_code="7J4V",
+            landmark="BLR",
+            device_hash="dev-food",
+            raw_text="need food again",
+            exif=ExifMetadata(),
+            now=now + timedelta(hours=2),
+        ),
         now=now + timedelta(hours=2),
     )
     assert f1.supply_cap_flagged is False

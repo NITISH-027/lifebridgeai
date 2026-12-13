@@ -28,7 +28,9 @@ CATEGORY_BASE_PHONES: Dict[Category, List[str]] = {
 class ResourceRepository(Protocol):
     """Port for verified emergency resource lookup (reversible across JSON/SQL/Postgres)."""
 
-    def list_all(self) -> List[VerifiedResource]: ...
+    def list_all(self) -> List[VerifiedResource]:
+        """Return all verified emergency resources."""
+        ...
 
 
 class JsonResourceRepository:
@@ -39,6 +41,7 @@ class JsonResourceRepository:
         self._resources = [VerifiedResource(**item) for item in raw]
 
     def list_all(self) -> List[VerifiedResource]:
+        """Return all verified emergency resources loaded from JSON."""
         return list(self._resources)
 
 
