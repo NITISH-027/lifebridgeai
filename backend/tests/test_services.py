@@ -24,7 +24,7 @@ from backend.services.sachet_sync import sync_sachet_feed
 
 
 class StubPerceptionGateway:
-    def perceive(self, *, text, image_bytes, image_mime, audio_bytes, audio_mime):
+    async def perceive(self, *, text, image_bytes, image_mime, audio_bytes, audio_mime):
         return PerceptionResult(
             output=CrisisPerceptionOutput(
                 detected_language="hinglish",
@@ -62,7 +62,7 @@ class StubPerceptionGateway:
             fallback_used=False,
         )
 
-    def refine(self, *, current, slots):
+    async def refine(self, *, current, slots):
         return PerceptionResult(
             output=_apply_slot_refinement_locally(current, slots),
             model_used="stub-test-model",
@@ -71,9 +71,13 @@ class StubPerceptionGateway:
 
 
 def test_deduplication_300m_and_supply_cap(tmp_path: Path):
+    import asyncio
+
     store = SQLiteStore(str(tmp_path / "test.db"))
-    p = StubPerceptionGateway().perceive(
-        text="flood", image_bytes=None, image_mime="image/webp", audio_bytes=None, audio_mime="audio/webm"
+    p = asyncio.run(
+        StubPerceptionGateway().perceive(
+            text="flood", image_bytes=None, image_mime="image/webp", audio_bytes=None, audio_mime="audio/webm"
+        )
     ).output
     now = datetime.now(timezone.utc)
 

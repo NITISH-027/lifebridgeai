@@ -178,7 +178,7 @@ def _project_dual_surface(
     )
 
 
-def run_triage_pipeline(
+async def run_triage_pipeline(
     *,
     store: SQLiteStore,
     gateway: PerceptionGateway,
@@ -197,7 +197,7 @@ def run_triage_pipeline(
     device_hash: str,
 ) -> TriageResponse:
     """Execute Stages 2-5 and return the unified Victim + Responder response."""
-    perception_res = gateway.perceive(
+    perception_res = await gateway.perceive(
         text=text,
         image_bytes=image_bytes,
         image_mime=image_mime,
@@ -280,7 +280,7 @@ def run_triage_pipeline(
     )
 
 
-def refine_incident_pipeline(
+async def refine_incident_pipeline(
     *,
     incident_id: str,
     slots: RefineRequest,
@@ -294,7 +294,7 @@ def refine_incident_pipeline(
         return None
 
     current_perception = CrisisPerceptionOutput.model_validate_json(row["perception_json"])
-    refined_res = gateway.refine(current=current_perception, slots=slots)
+    refined_res = await gateway.refine(current=current_perception, slots=slots)
     refined = refined_res.output
     exif = _load_exif_for_incident(store, incident_id)
 

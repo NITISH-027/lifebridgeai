@@ -144,7 +144,7 @@ def create_app(
         )
         audio_mime = (audio.content_type or "audio/webm") if audio else "audio/webm"
 
-        return run_triage_pipeline(
+        return await run_triage_pipeline(
             store=container.store,
             gateway=container.gateway,
             resource_repo=container.resource_repo,
@@ -163,8 +163,8 @@ def create_app(
         )
 
     @app.patch("/api/v1/incidents/{incident_id}/refine", response_model=TriageResponse)
-    def refine_incident(incident_id: str, slots: RefineRequest) -> TriageResponse:
-        res = refine_incident_pipeline(
+    async def refine_incident(incident_id: str, slots: RefineRequest) -> TriageResponse:
+        res = await refine_incident_pipeline(
             incident_id=incident_id,
             slots=slots,
             store=container.store,

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from dataclasses import dataclass
 from typing import Any, List, Optional, Protocol, Tuple
+
+from starlette.concurrency import run_in_threadpool
 
 from ..kernel.contracts import (
     BilingualStep,
@@ -20,6 +23,7 @@ from ..kernel.contracts import (
 logger = logging.getLogger(__name__)
 
 GEMINI_MODEL_ID = os.getenv("GEMINI_MODEL", "gemini-flash-lite-latest")
+GEMINI_TIMEOUT_SECONDS = 45.0
 
 CATEGORY_KEYWORD_RULES: Tuple[Tuple[Tuple[str, ...], Category, Severity], ...] = (
     (("flood", "water", "baadh", "paani", "submerged", "jal"), "FLOOD_WATERLOGGING", "HIGH"),
@@ -57,7 +61,7 @@ class PerceptionResult:
 class PerceptionGateway(Protocol):
     """Port abstracting LLM perception for reversibility and deterministic testing."""
 
-    def perceive(
+    async def perceive(
         self,
         *,
         text: Optional[str],
@@ -67,7 +71,7 @@ class PerceptionGateway(Protocol):
         audio_mime: str,
     ) -> PerceptionResult: ...
 
-    def refine(
+    async def refine(
         self,
         *,
         current: CrisisPerceptionOutput,
@@ -89,7 +93,7 @@ class GeminiPerceptionGateway:
             except Exception as exc:
                 logger.warning("Failed to initialize google-genai client: %s", exc)
 
-    def perceive(
+    async def perceive(
         self,
         *,
         text: Optional[str],
@@ -118,15 +122,19 @@ class GeminiPerceptionGateway:
             if audio_bytes:
                 parts.append(types.Part.from_bytes(data=audio_bytes, mime_type=audio_mime))
 
-            response = self._client.models.generate_content(
-                model=GEMINI_MODEL_ID,
-                contents=parts,
-                config=types.GenerateContentConfig(
-                    system_instruction=PERCEPTION_SYSTEM_PROMPT,
-                    response_mime_type="application/json",
-                    response_schema=CrisisPerceptionOutput,
-                    temperature=0.1,
+            response = await asyncio.wait_for(
+                run_in_threadpool(
+                    self._client.models.generate_content,
+                    model=GEMINI_MODEL_ID,
+                    contents=parts,
+                    config=types.GenerateContentConfig(
+                        system_instruction=PERCEPTION_SYSTEM_PROMPT,
+                        response_mime_type="application/json",
+                        response_schema=CrisisPerceptionOutput,
+                        temperature=0.1,
+                    ),
                 ),
+                timeout=GEMINI_TIMEOUT_SECONDS,
             )
             return PerceptionResult(
                 output=CrisisPerceptionOutput.model_validate_json(response.text),
@@ -141,7 +149,7 @@ class GeminiPerceptionGateway:
                 fallback_used=True,
             )
 
-    def refine(
+    async def refine(
         self,
         *,
         current: CrisisPerceptionOutput,
@@ -163,14 +171,18 @@ class GeminiPerceptionGateway:
                 f"{slots.model_dump(exclude_none=True)} and remove resolved items from "
                 f"missing_critical_slots. Current JSON:\n{updated.model_dump_json()}"
             )
-            response = self._client.models.generate_content(
-                model=GEMINI_MODEL_ID,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=CrisisPerceptionOutput,
-                    temperature=0.1,
+            response = await asyncio.wait_for(
+                run_in_threadpool(
+                    self._client.models.generate_content,
+                    model=GEMINI_MODEL_ID,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=CrisisPerceptionOutput,
+                        temperature=0.1,
+                    ),
                 ),
+                timeout=GEMINI_TIMEOUT_SECONDS,
             )
             return PerceptionResult(
                 output=CrisisPerceptionOutput.model_validate_json(response.text),
