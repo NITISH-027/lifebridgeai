@@ -456,11 +456,13 @@ export default function CrisisIntakePage() {
                 responderView={triage.responder_view}
                 modelUsed={triage.model_used}
                 fallbackUsed={triage.fallback_used}
+                headingAs="h2"
                 onRefineSlot={handleRefineSlot}
               />
             </div>
             <ResponderDispatchDrawer
               view={triage.responder_view}
+              headingAs="h1"
               onClose={() => setScreen("survival")}
               onOpenExport={() => setScreen("export")}
             />

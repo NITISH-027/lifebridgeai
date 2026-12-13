@@ -6,9 +6,16 @@ interface Props {
   view: ResponderView;
   onClose?: () => void;
   onOpenExport: (mode: "public" | "authority") => void;
+  headingAs?: "h1" | "h2";
 }
 
-export function ResponderDispatchDrawer({ view, onClose, onOpenExport }: Props) {
+export function ResponderDispatchDrawer({
+  view,
+  onClose,
+  onOpenExport,
+  headingAs = "h2",
+}: Props) {
+  const HeadingTag = headingAs;
   const hasAssignedTier =
     Boolean(view.ambulance_tier_needed) && view.ambulance_tier_needed !== "NONE";
 
@@ -25,13 +32,13 @@ export function ResponderDispatchDrawer({ view, onClose, onOpenExport }: Props) 
           >
             {view.incident_id} • {view.verification_tier}
           </p>
-          <h2
+          <HeadingTag
             id="dispatch-heading"
             style={{ fontSize: "var(--text-h1)", color: "var(--color-ink)" }}
             className="font-extrabold tracking-tight"
           >
             Dispatch
-          </h2>
+          </HeadingTag>
         </div>
 
         {onClose && (

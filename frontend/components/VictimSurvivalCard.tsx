@@ -11,6 +11,7 @@ interface Props {
   isOffline?: boolean;
   onRefineSlot?: (slotKey: string, value: Record<string, unknown>) => Promise<void>;
   onOpenDispatch?: () => void;
+  headingAs?: "h1" | "h2";
 }
 
 const SLOT_CHIPS: Record<string, { label: string; payload: Record<string, unknown> }> = {
@@ -39,9 +40,11 @@ export function VictimSurvivalCard({
   isOffline,
   onRefineSlot,
   onOpenDispatch,
+  headingAs = "h1",
 }: Props) {
   const [lang, setLang] = useState<"en" | "hi">("en");
   const [busySlot, setBusySlot] = useState<string | null>(null);
+  const HeadingTag = headingAs;
 
   return (
     <section
@@ -88,13 +91,13 @@ export function VictimSurvivalCard({
         </div>
 
         <div>
-          <h1
+          <HeadingTag
             id="survival-severity-heading"
             style={{ fontSize: "var(--text-display)", color: "var(--color-ink)" }}
             className="font-black leading-none tracking-tight"
           >
             {view.final_severity}
-          </h1>
+          </HeadingTag>
           <p
             style={{ fontSize: "var(--text-body)", color: "var(--color-muted)" }}
             className="mt-2 max-w-prose font-medium"
